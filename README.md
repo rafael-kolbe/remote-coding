@@ -92,12 +92,18 @@ On the phone:
 | Tap | Click |
 | Long press | Right click |
 | Two fingers: pinch / move together | Zoom / scroll on the PC |
-| One finger | Pan the view, or drag on the PC (✋ / ➤ button) |
+| One finger | Pan the view, or drag on the PC (the hand / pointer button) |
 | Double tap | Double click |
-| ⛶ | Fit the whole screen again |
-| ⌨ | The phone's keyboard types on the PC |
-| 💬 | The chat with Claude (below) |
-| ⋯ | Full screen, switch between local and domain, sign out |
+
+The toolbar's buttons, with [Lucide](https://lucide.dev) icons:
+
+| Button | Does |
+| --- | --- |
+| Four arrows | Fit the whole screen again |
+| Keyboard | The phone's keyboard types on the PC |
+| esc / four squares | The Esc and Super keys |
+| Speech bubble | The chat with Claude (below) |
+| ⋯ | The menu: the Claude account, its usage and model, the voice engine, full screen, switch between local and domain, sign out |
 
 Above the toolbar, a line says what Claude does on the PC as it happens
 ("Claude está colando 120 caracteres…"), and what it did last, so you need
@@ -108,34 +114,40 @@ The app updates itself after a new build is deployed.
 
 ### The chat
 
-💬 opens the chat beside the screen: the lower half with the phone
+The speech bubble opens the chat beside the screen: the lower half with the phone
 standing, the left side with it lying down, so you see what Claude does
 while you talk to it.
 
-- 📁 picks the folder, anywhere in your home (hidden folders left out), and
-  how much Claude may do on its own: **Ask** (asks before changing
-  anything) or **Auto** (Claude Code's classifier allows what is safe and
-  asks about the rest). "Abrir chat aqui" starts Claude Code there.
-- 🕘 lists the folder's conversations, newest first, including those
+- The folder button picks the folder, anywhere in your home (hidden
+  folders left out); "Abrir chat aqui" starts Claude Code there.
+- The chip beside the folder's name says how much Claude may do on its
+  own, and a tap switches it in the open chat: **Ask** (asks before
+  changing anything) or **Auto** (Claude Code's classifier allows what is
+  safe and asks about the rest). A new chat starts with the last one's.
+- The clock button lists the folder's conversations, newest first, including those
   started in a terminal or through Remote Control: tap one to continue it,
   with its last messages shown.
-- 🎤 dictates in Portuguese, by one of two engines, chosen in the ⋯ menu
-  under "Voz":
+- The microphone dictates in Portuguese, by one of two engines, chosen in
+  the ⋯ menu under "Voz do microfone":
   - **Whisper**, on the PC (the default once installed, `make whisper-install`):
-    tap to record, tap again (or send) to stop; the text lands in the box to
-    check. It runs on an NVIDIA card when there is one, else on the
+    tap to record; a live waveform takes the box's place while you speak,
+    with ✓ to transcribe and ✕ to throw the recording away; the text lands
+    in the box to check. It runs on an NVIDIA card when there is one, else on the
     processor (slower, a smaller model). It hears English terms in
     Portuguese speech far better. Grey in the menu when not installed.
   - **Google**, Chrome's speech recognition (free, no key, nothing to
     install): the words appear as you speak. Tap again to stop.
-- Claude's answer appears as it is written; ■ stops it. Each permission
+- Claude's answer appears as it is written; a spinner turns while Claude
+  works, and a tap on it stops it. Each permission
   request shows what Claude wants to do, with Permitir and Negar; one left
-  unanswered is denied after 10 minutes. While the chat is hidden, 💬
-  blinks when a request waits.
+  unanswered is denied after 10 minutes. While the chat is hidden, the
+  chat button blinks when a request waits.
 
 The ⋯ menu also shows the Claude account the PC uses, its plan and how much
 of it is used (the 5-hour and the weekly window, with when each starts
-over; ↻ reads it again, without spending any of it).
+over; the refresh button reads it again, without spending any of it), and
+the model the chat uses, from the list Claude Code itself offers: a change
+applies at once to the open chat and to the next ones.
 "Trocar conta do Claude" signs Claude Code in again: it opens the sign-in in
 the PC's browser, so the browser must be on the other claude.ai account (or
 give its email when asked); the open chat closes. The app's own sign-in does
@@ -242,7 +254,7 @@ are stored only as hashes.
 | `make pair LOCAL=1 NAME=…` | Pair another phone through adb (`make pair` through the domain) |
 | `make audit [LINES=50]` | Last entries of the audit log |
 | `make totp-replace` | A new TOTP secret; the old one works until the new one is confirmed |
-| `make whisper-install` | Whisper for the 🎤, on the PC (a Python environment in `~/.local/share/remote-coding-whisper`, ~1.5 GB with the model; more with an NVIDIA card) |
+| `make whisper-install` | Whisper for the chat's microphone, on the PC (a Python environment in `~/.local/share/remote-coding-whisper`, ~1.5 GB with the model; more with an NVIDIA card) |
 | `make remote-control-on [WORKDIR=…]` / `make remote-control-off` | Claude Code's Remote Control (the Claude app) as well, opening new sessions in `WORKDIR` / no longer |
 
 ## Develop

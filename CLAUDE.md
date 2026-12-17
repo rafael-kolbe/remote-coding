@@ -35,7 +35,10 @@ through Chrome's speech recognition); Remote Control optional and off by
 default. Version 2.1.0: double tap is a double click; the mode changes in an
 open chat; Whisper on the PC as the voice engine (an optional install
 step); the Claude account, its plan's usage (read again with ↻) and
-switching it, in the ⋯ menu.
+switching it, in the ⋯ menu. Version 2.2.0: Lucide icons on every button;
+a live waveform while recording for Whisper; the mode only on the open
+chat's chip; the menu redone (a sheet standing up, a card lying down) with
+the chat's model chosen there.
 `README.md` is the GitHub front page: what it does, install, switch on.
 
 The hooks in `.claude/settings.json` run only when Claude Code is started in
