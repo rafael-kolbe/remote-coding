@@ -1,5 +1,8 @@
 /target
 
+# Python bytecode (the script tests import the scripts)
+__pycache__/
+
 # Web
 /web/node_modules
 /web/dist
