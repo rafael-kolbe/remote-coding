@@ -212,7 +212,7 @@ export class Gestures {
     }
   }
 
-  /** The browser took the touch away (a system gesture): forget it. */
+  /** The browser took the touch away (a system gesture): forget it, ending a drag. */
   cancel(id: number): Gesture[] {
     if (this.state.kind === "one" && this.state.id === id) {
       const { mode, last } = this.state;

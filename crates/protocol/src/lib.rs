@@ -101,7 +101,7 @@ pub enum ClientMessage {
     },
 }
 
-/// A mouse button the phone can click.
+/// A mouse button the phone can click or hold down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
