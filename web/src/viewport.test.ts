@@ -6,6 +6,7 @@ import {
   fitted,
   frameRect,
   pan,
+  REVEAL_MARGIN,
   reveal,
   screenPixel,
   toggleZoom,
@@ -126,7 +127,7 @@ describe("reveal", () => {
     const target = { x: 200, y: 700 };
     const moved = reveal(viewport, v, shrunk, target);
     expect(moved.scale).toBe(1);
-    expect(moved.origin.y).toBe(700 + 48 - 400);
+    expect(moved.origin.y).toBe(700 + REVEAL_MARGIN - 400);
     const onCanvas = (target.y - moved.origin.y) * moved.scale;
     expect(onCanvas).toBeGreaterThan(0);
     expect(onCanvas).toBeLessThan(400);

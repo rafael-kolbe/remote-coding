@@ -293,6 +293,9 @@ keys.addEventListener("keydown", (event) => {
 element("kbd", HTMLButtonElement).addEventListener("click", () => {
   keys.value = "";
   typed = "";
+  // Android's back closes the keyboard but leaves the field focused, and
+  // focusing a focused field does not reopen it.
+  keys.blur();
   keys.focus();
 });
 doubleButton.addEventListener("click", () => {
@@ -325,6 +328,36 @@ fullButton.addEventListener("click", () => {
 document.addEventListener("fullscreenchange", () => {
   fullButton.classList.toggle("on", document.fullscreenElement !== null);
 });
+
+/** The part of the VirtualKeyboard API used here (Chrome; not in lib.dom). */
+interface VirtualKeyboard extends EventTarget {
+  overlaysContent: boolean;
+  readonly boundingRect: DOMRect;
+}
+
+let keyboardHeight = 0;
+
+/** Fits the canvas above the on-screen keyboard (0 when it is closed). */
+function setKeyboard(height: number): void {
+  const rounded = Math.max(0, Math.round(height));
+  if (rounded === keyboardHeight) return;
+  keyboardHeight = rounded;
+  document.documentElement.style.setProperty("--keyboard", `${rounded}px`);
+  document.body.classList.toggle("typing", rounded > 0);
+  resize();
+}
+
+// Fullscreen (the installed app) never resizes the page for the keyboard,
+// it only covers it: measure the keyboard instead. The VirtualKeyboard API
+// reports it exactly; elsewhere the visual viewport shrinks by its height.
+const virtualKeyboard = (navigator as Navigator & { virtualKeyboard?: VirtualKeyboard }).virtualKeyboard;
+if (virtualKeyboard !== undefined) {
+  virtualKeyboard.overlaysContent = true;
+  virtualKeyboard.addEventListener("geometrychange", () => setKeyboard(virtualKeyboard.boundingRect.height));
+} else if (window.visualViewport !== null) {
+  const visual = window.visualViewport;
+  visual.addEventListener("resize", () => setKeyboard(window.innerHeight - visual.height - visual.offsetTop));
+}
 
 window.addEventListener("resize", resize);
 resize();

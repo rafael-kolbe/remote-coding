@@ -128,8 +128,11 @@ export function pan(viewport: Viewport, view: View, canvas: Canvas, delta: Point
   );
 }
 
-/** Room kept between a revealed point and the canvas edge, in CSS pixels. */
-const REVEAL_MARGIN = 48;
+/**
+ * Room kept between a revealed point and the canvas edge, in CSS pixels:
+ * enough to clear the toolbar (44 px buttons, 8 px from the edge).
+ */
+export const REVEAL_MARGIN = 64;
 
 /**
  * The view moved as little as possible to show screen point `target` on the
