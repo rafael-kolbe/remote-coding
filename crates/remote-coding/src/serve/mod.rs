@@ -82,7 +82,8 @@ impl StreamConfig {
 }
 
 /// Builds the daemon's routes: `/ws` for the stream, the PWA's files from
-/// `web_dir` for everything else, all behind the [`guard`].
+/// `web_dir` for everything else, with a [`cache_policy`], all behind the
+/// [`guard`].
 pub(crate) fn router(desktop: Desktop, web_dir: PathBuf, allowed: AllowedHosts) -> Router {
     Router::new()
         .route("/ws", get(upgrade))
