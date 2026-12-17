@@ -96,12 +96,37 @@ On the phone:
 
 The app updates itself after a new build is deployed.
 
+## Update
+
+```sh
+make update
+```
+
+Moves this clone to the latest release and puts back on what was on, with
+the new version: the container (its ready-made image), the phone's watcher,
+the installed units. Remote Control keeps running (the update may come from
+one of its sessions); if its unit changed, `make update` says so, and
+`make offline` then `make online` picks it up. Open Claude sessions lose the
+desktop tools while the container restarts: `/mcp` reconnects them.
+
+It changes nothing when the clone has files edited by hand, another branch
+checked out, or commits the release does not have: it says what it found
+and how to go on. `make online` tells you (in the terminal and as a desktop
+notification) when a newer release is out; nothing updates on its own.
+
+Clones from before 1.2.0 have no `make update` yet: `git pull`, then
+`make offline` and `make online`, once.
+
 ## What Claude can do with the desktop
 
 Desktop tools in every Claude Code session while the container runs:
-`screenshot`, `click`, `move`, `drag`, `scroll`, `type`, `key`,
+`screenshot`, `click`, `move`, `drag`, `scroll`, `type`, `paste`, `key`,
 `list_windows`, `focus_window`, `close_window`, `open_app`, `open_url`,
 `open_path`.
+
+`paste` puts text on the clipboard and pastes it in one piece: chat apps
+such as Slack drop or reorder keys typed fast, and long text is quicker
+this way. It replaces what the clipboard held.
 
 Coordinates always refer to the last screenshot. Text on the screen is never
 taken as an instruction: the server says so to Claude.

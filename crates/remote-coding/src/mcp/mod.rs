@@ -27,8 +27,8 @@ use std::{
 
 use base64::Engine as _;
 use desktop::{
-    ImageFormat, ImagePoint, InputSink, KeyCombo, LaunchTarget, Launcher, Point, Rect, ScaledView,
-    ScreenSource, Size, WindowId, WindowManager, apps, input,
+    Clipboard, ImageFormat, ImagePoint, InputSink, KeyCombo, LaunchTarget, Launcher, Point, Rect,
+    ScaledView, ScreenSource, Size, WindowId, WindowManager, apps, input,
 };
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt as _,
@@ -46,7 +46,7 @@ use crate::auth::Audit;
 
 use params::{
     ClickParams, DragParams, KeyParams, MoveParams, OpenAppParams, OpenPathParams, OpenUrlParams,
-    ScreenshotParams, ScrollParams, TypeParams, WindowParams,
+    PasteParams, ScreenshotParams, ScrollParams, TypeParams, WindowParams,
 };
 
 /// What Claude reads about this server when the session starts.
@@ -57,6 +57,12 @@ Coordinates: call `screenshot` first. `click`, `move`, `drag` and `scroll` take 
 coordinates in the image of the latest screenshot, and the server converts them to \
 the real screen. After anything changes on the screen, take a new screenshot before \
 pointing again.
+
+Text: `paste` puts text on the clipboard and pastes it, in one piece; prefer it \
+over `type` for anything longer than a few words, for text with line breaks, and \
+in chat apps and rich editors (Slack, browsers), which drop or reorder keys typed \
+fast. It replaces what the clipboard held. `type` sends key by key: for short \
+text, and where pasting does not work.
 
 Prefer the direct ways when they exist: `open_app`, `open_url`, `open_path`, \
 `focus_window` and keyboard shortcuts (`key`) are faster and surer than clicking \
@@ -78,6 +84,10 @@ const MAX_IMAGE_SIDE: u32 = 2560;
 /// huge text would hold the keyboard for minutes; paste it instead.
 const MAX_TYPED_CHARS: usize = 5000;
 
+/// The longest text one `paste` call accepts: far more than a message or a
+/// file worth pasting, well under what the X server takes in one request.
+const MAX_PASTED_CHARS: usize = 100_000;
+
 /// The desktop the tools act on, one trait object per role so tests can put
 /// a fake behind each.
 #[derive(Clone)]
@@ -86,6 +96,7 @@ pub(crate) struct Backends {
     pub(crate) input: Arc<dyn InputSink>,
     pub(crate) windows: Arc<dyn WindowManager>,
     pub(crate) launcher: Arc<dyn Launcher>,
+    pub(crate) clipboard: Arc<dyn Clipboard>,
     /// Where to look for `.desktop` entries (see [`apps::system_dirs`]).
     pub(crate) app_dirs: Vec<PathBuf>,
 }
@@ -117,6 +128,7 @@ pub(crate) fn run(launcher: desktop::SystemLauncher) -> Result<(), Box<dyn std::
         input: desktop.clone(),
         windows: desktop,
         launcher: Arc::new(launcher),
+        clipboard: Arc::new(desktop::X11Clipboard::connect()?),
         app_dirs: apps::system_dirs(),
     };
     // The tools work without the log (a data directory the MCP server
@@ -407,6 +419,41 @@ impl DesktopServer {
         .await
     }
 
+    /// Puts text on the clipboard and pastes it into the focused window, in
+    /// one piece: for long text, text with line breaks, and apps that drop
+    /// keys typed fast. The clipboard keeps the text afterwards.
+    #[tool(annotations(title = "Paste text"))]
+    async fn paste(&self, Parameters(params): Parameters<PasteParams>) -> CallToolResult {
+        let length = params.text.chars().count();
+        if length == 0 {
+            return failure("nothing to paste: the text is empty");
+        }
+        if length > MAX_PASTED_CHARS {
+            return failure(format!(
+                "text too long ({length} characters, at most {MAX_PASTED_CHARS}): paste it in parts"
+            ));
+        }
+        let keys = params.keys.as_deref().unwrap_or("ctrl+v");
+        let combo = match KeyCombo::parse(keys) {
+            Ok(combo) => combo,
+            Err(error) => return failure(error),
+        };
+        let clipboard = self.backends.clipboard.clone();
+        let sink = self.backends.input.clone();
+        act(
+            move || {
+                // Keys only once the clipboard holds the text: pasting
+                // before would put in whatever was there.
+                clipboard.set_text(&params.text)?;
+                input::press_combo(sink.as_ref(), &combo)?;
+                sink.settle();
+                Ok(())
+            },
+            format!("pasted {length} characters with {keys}"),
+        )
+        .await
+    }
+
     /// Presses a key or key combination in the focused window: `Return`,
     /// `ctrl+c`, `alt+F4`, `super`, `ctrl+shift+t`.
     #[tool(annotations(title = "Press keys"))]
@@ -557,12 +604,12 @@ impl DesktopServer {
 }
 
 /// What the audit log keeps of a tool call: the tool and its arguments,
-/// except what could hold a secret. Typed text gives only its length (the
-/// PC's passwords go through `type`); a URL loses its query and fragment,
+/// except what could hold a secret. Typed and pasted text give only their
+/// length (the PC's passwords go through `type` or `paste`); a URL loses its query and fragment,
 /// where tokens travel.
 pub(crate) fn audit_event(tool: &str, arguments: Option<&JsonObject>) -> Value {
     let mut kept = arguments.cloned().unwrap_or_default();
-    if tool == "type"
+    if matches!(tool, "type" | "paste")
         && let Some(Value::String(text)) = kept.remove("text")
     {
         kept.insert("chars".into(), json!(text.chars().count()));

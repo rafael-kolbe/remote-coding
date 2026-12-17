@@ -54,6 +54,7 @@ impl Harness {
             input: desktop.clone(),
             windows: desktop.clone(),
             launcher: desktop.clone(),
+            clipboard: desktop.clone(),
             app_dirs,
         };
         let (server_end, client_end) = tokio::io::duplex(1 << 20);
@@ -171,6 +172,7 @@ async fn offers_every_tool_with_read_only_hints_on_the_looking_ones() {
             "open_app",
             "open_path",
             "open_url",
+            "paste",
             "screenshot",
             "scroll",
             "type",
@@ -437,6 +439,70 @@ async fn types_text_and_presses_combinations() {
     );
 }
 
+fn presses(events: &[InputEvent], keysym: u32) -> usize {
+    events
+        .iter()
+        .filter(|e| **e == InputEvent::Key(desktop::Keysym(keysym), Press::Down))
+        .count()
+}
+
+#[tokio::test]
+async fn pastes_through_the_clipboard() {
+    const CONTROL: u32 = 0xffe3;
+    const SHIFT: u32 = 0xffe1;
+    const V: u32 = 0x76;
+    let harness = Harness::new(FakeDesktop::new(rect(0, 0, 800, 600))).await;
+    let text = "• first\n• second, with `code`\n";
+    let done = harness.ok("paste", json!({"text": text})).await;
+    assert!(done.contains("ctrl+v"), "{done}");
+    assert_eq!(harness.desktop.clipboard().as_deref(), Some(text));
+    let events = harness.desktop.events();
+    assert_eq!(presses(&events, CONTROL), 1);
+    assert_eq!(presses(&events, V), 1);
+    assert_eq!(presses(&events, SHIFT), 0);
+    assert!(
+        !events.iter().any(|e| matches!(e, InputEvent::Text(_))),
+        "nothing typed"
+    );
+
+    harness
+        .ok("paste", json!({"text": "ls", "keys": "ctrl+shift+v"}))
+        .await;
+    assert_eq!(presses(&harness.desktop.events(), SHIFT), 1);
+}
+
+#[tokio::test]
+async fn paste_refuses_bad_text_and_keys_without_pressing_anything() {
+    let harness = Harness::new(FakeDesktop::new(rect(0, 0, 800, 600))).await;
+    assert!(
+        harness
+            .err("paste", json!({"text": ""}))
+            .await
+            .contains("empty")
+    );
+    let long = "a".repeat(100_001);
+    assert!(
+        harness
+            .err("paste", json!({"text": long}))
+            .await
+            .contains("too long")
+    );
+    assert!(
+        harness
+            .err("paste", json!({"text": "x", "keys": "ctrl+nokey"}))
+            .await
+            .contains("unknown key")
+    );
+    assert_eq!(harness.desktop.clipboard(), None);
+    harness.desktop.fail_clipboard();
+    harness.err("paste", json!({"text": "x"})).await;
+    assert_eq!(
+        harness.desktop.events(),
+        [],
+        "no keys when the clipboard does not hold the text"
+    );
+}
+
 #[tokio::test]
 async fn lists_focuses_and_closes_windows() {
     let desktop = FakeDesktop::new(rect(0, 0, 1920, 1080));
@@ -541,6 +607,14 @@ fn the_audit_keeps_tools_and_places_but_not_secrets() {
     assert_eq!(
         typed,
         json!({ "tool": "type", "arguments": { "chars": 7 } })
+    );
+    let pasted = super::audit_event(
+        "paste",
+        arguments(json!({ "text": "hunter2", "keys": "ctrl+v" })).as_ref(),
+    );
+    assert_eq!(
+        pasted,
+        json!({ "tool": "paste", "arguments": { "chars": 7, "keys": "ctrl+v" } })
     );
     let url = super::audit_event(
         "open_url",

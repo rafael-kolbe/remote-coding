@@ -14,10 +14,11 @@ SHELL := /bin/bash
 # shell that has not loaded ~/.cargo/env.
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: help install phone cleanup-install cleanup-uninstall setup up down online offline mcp-register adb service-install service-uninstall service-status pair devices revoke control-on control-off totp-setup totp-replace totp-confirm audit web check check-rust check-web check-scripts check-skipped-tests test-x11 fmt docs stale-comments
+.PHONY: help install update phone cleanup-install cleanup-uninstall setup up down online offline mcp-register adb service-install service-uninstall service-status pair devices revoke control-on control-off totp-setup totp-replace totp-confirm audit web check check-rust check-web check-scripts check-skipped-tests test-x11 fmt docs stale-comments
 
 help:
 	@echo "  make install         guided install: checks this PC, asks before each change, pairs the phone"
+	@echo "  make update          move to the latest release and put back on what was on"
 	@echo "  make setup           once per clone: use the git hooks in .githooks/"
 	@echo "  make up              build and start the container: Claude Code sessions get the desktop tools"
 	@echo "  make down            stop it: the desktop tools go away"
@@ -46,6 +47,12 @@ help:
 # system first, changes nothing without asking, and ends with the phone paired.
 install:
 	@python3 scripts/setup.py
+
+# To the latest release (a vX.Y.Z tag), never past it: what was on comes back
+# on with the new version (scripts/update.py). Stops, changing nothing, on a
+# clone edited by hand.
+update:
+	@python3 scripts/update.py
 
 # The pre-commit hook prints the comments to review on every commit made by
 # hand; Claude's commits get the same list from .claude/settings.json.
@@ -116,6 +123,7 @@ adb: phone
 # reachable from the phone (the screen and the desktop tools in the
 # container, Claude Code's Remote Control); `offline` takes both away. The
 # domain, when set up, also needs its reverse proxy, switched on its own.
+# `online` also says when a newer release is out (only says: `make update`).
 REMOTE_CONTROL := claude-remote-control.service
 # Keeps the phone connected through adb while online (scripts/phone.py).
 PHONE_WATCH := remote-coding-phone.service
@@ -125,6 +133,7 @@ online: up
 	@[ -f "$(UNIT_DIR)/$(REMOTE_CONTROL)" ] || { echo "run make service-install once first"; exit 1; }
 	systemctl --user start $(REMOTE_CONTROL)
 	@if [ -f "$(UNIT_DIR)/$(PHONE_WATCH)" ]; then systemctl --user start $(PHONE_WATCH); fi
+	@-python3 scripts/update.py check --notify
 
 offline:
 	-systemctl --user stop $(PHONE_WATCH) $(REMOTE_CONTROL)

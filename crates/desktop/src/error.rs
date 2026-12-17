@@ -57,6 +57,12 @@ impl From<x11rb::errors::ReplyError> for Error {
     }
 }
 
+impl From<x11rb::errors::ReplyOrIdError> for Error {
+    fn from(error: x11rb::errors::ReplyOrIdError) -> Self {
+        Self::X11(error.to_string())
+    }
+}
+
 impl From<x11rb::errors::ParseError> for Error {
     fn from(error: x11rb::errors::ParseError) -> Self {
         Self::X11(error.to_string())

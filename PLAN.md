@@ -82,7 +82,7 @@ de `.desktop` só para leitura. Roda com o UID do usuário e sem rede.
 | --- | --- |
 | `screenshot` | imagem da tela, de um monitor ou de uma janela, redimensionada |
 | `click(x, y, botão)` / `scroll` / `drag` / `move` | mouse |
-| `type(texto)` / `key(combinação)` | teclado |
+| `type(texto)` / `paste(texto)` / `key(combinação)` | teclado; `paste` cola pela área de transferência |
 | `list_windows` / `focus_window` / `close_window` | janelas (EWMH) |
 | `open_app(nome)` / `open_url(url)` / `open_path(caminho)` | `xdg-open`, `.desktop` |
 
@@ -297,6 +297,18 @@ no Cloudflare: o caminho principal é o local (adb); o domínio fica opcional.
 - Fora daqui por enquanto: Wayland, Tailscale.
 
 ### Fase 6 — Refinamentos
+- **Colar (`paste`, v1.2.0):** o Slack (e outros apps Electron, editores ricos)
+  processa uns 5 caracteres por segundo e embaralha ou perde teclas digitadas
+  mais rápido. O `paste` põe o texto na área de transferência do X11 e aperta
+  Ctrl+V (ou o atalho pedido, ex. Ctrl+Shift+V no terminal): o texto chega
+  inteiro, de uma vez. O processo do MCP fica dono da seleção `CLIPBOARD` numa
+  conexão e thread próprias, e serve o texto enquanto viver.
+- **Atualizar (`make update`, v1.2.0):** leva o clone para a última versão publicada
+  (tag `vX.Y.Z`) e religa com ela o que estava ligado: unidades, limpeza,
+  container (imagem pronta da versão nova), vigia do celular. O `make online`
+  avisa (terminal e notificação) quando sai versão nova; nada se atualiza
+  sozinho. Quem tem a 1.1.0 dá um `git pull` e `make offline`/`make online`
+  uma vez; dali em diante, `make update`.
 - H.264 via WebCodecs, multi-monitor, destaque das ações do Claude na tela,
   atalho da PWA para abrir o app Claude.
 
@@ -359,6 +371,11 @@ iguais: nada das fases 1–4 se perde.
 | Vigia do celular no PC, por mDNS, parte do `make online` | A Depuração sem fio muda de porta e cai com o Wi-Fi; reconectar sozinho é a primeira medida, e o `adb reverse` some quando o adb reinicia. O vigia trabalha com qualquer aparelho conectado e já pareado (o `adb connect` por TLS só aceita pareados), sem guardar estado. Para com o `make offline`. |
 | Imagem pronta por versão no GHCR; build local como reserva e para quem desenvolve | Instalar sem Rust nem Node e sem minutos de compilação; a imagem de uma versão nunca muda, então é baixada uma vez. Sem imagem (antes da primeira release, sem rede), o build local de sempre. |
 | Aviso de que os prints vão para a Anthropic é condição para as ferramentas de desktop, não para o resto; limpeza dos prints oferecida, não imposta | Pedido do Rafael, por privacidade: a pessoa precisa saber que a tela dela sai do PC; quem não aceitar ainda usa a tela pelo app, sem o Claude no desktop. A limpeza mexe em arquivos do Claude Code, então pede permissão. O timer fica habilitado (diferente do liga/desliga): só apaga arquivos velhos. |
+| `paste` não devolve o conteúdo anterior da área de transferência | O app lê a área de transferência quando quer (o Slack, às vezes bem depois do Ctrl+V); devolver o antigo logo depois poderia colar o texto errado. A descrição da ferramenta avisa que ela substitui o conteúdo. |
+| Área de transferência numa conexão X própria, com thread | No X11 o dono da seleção entrega o conteúdo a cada pedido; a conexão do `X11Desktop` nunca lê eventos, e misturar os dois faria um esperar o outro. Sem INCR: até 100 mil caracteres cabem num pedido só. |
+| `make update` vai até a última tag, não até a ponta da `main` | A imagem pronta existe por versão, e uma versão foi testada inteira. Para sem mudar nada em clone mexido à mão, em outra branch ou com commits que a versão não tem: a pessoa decide, o script só explica. |
+| `make update` não reinicia o Remote Control | A atualização pode vir de uma conversa dele (pelo celular); reiniciá-lo a cortaria no meio. Se a unidade mudou, avisa para `make offline`/`make online`. |
+| Aviso de versão nova só no `make online` | É quando a pessoa está no PC ligando tudo; sem serviço a mais rodando nem consulta periódica ao GitHub. Só avisa: atualizar é sempre um pedido dela. |
 
 ## Em aberto
 
@@ -368,5 +385,3 @@ iguais: nada das fases 1–4 se perde.
 - Wayland (portal ScreenCast + RemoteDesktop): hoje só X11; o instalador
   explica como entrar na sessão Xorg.
 - Tailscale como acesso externo sem domínio.
-- Atualizações: `make update` e aviso de versão nova no PC (proposto; a
-  definir com o Rafael).
