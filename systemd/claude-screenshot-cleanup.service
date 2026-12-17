@@ -1,0 +1,19 @@
+# Deletes the screenshots of the desktop tools that Claude Code keeps on disk.
+#
+# Claude Code saves every image a tool returns next to the session's
+# transcript, as ~/.claude/projects/<folder>/<session>/tool-results/
+# mcp-desktop-blob-*.png ("desktop" being the MCP server's name from
+# `make mcp-register`). Navigating the desktop takes many of them, a few
+# hundred KB each, and Claude Code keeps them as long as the session. This
+# deletes the ones older than 24 hours; transcripts and every other tool
+# result stay.
+#
+# Installed and switched on by `make cleanup-install` (`make install` offers
+# it), run hourly by claude-screenshot-cleanup.timer.
+
+[Unit]
+Description=Delete Claude Code desktop screenshots older than 24 hours
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/find %h/.claude/projects -type f -path '*/tool-results/mcp-desktop-blob-*.png' -mmin +1440 -delete

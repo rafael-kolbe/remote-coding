@@ -1,0 +1,17 @@
+# The way in through a domain (docs/cloudflare-access.md): the container
+# also joins `proxy_net`, the Docker network the reverse proxy in front of
+# the tunnel reaches it on. `make up` adds this file only when .env exists,
+# so an install that uses only adb never needs the network.
+
+services:
+  remote-coding:
+    # Only this network: the daemon has nothing to reach on the
+    # project's default one.
+    networks:
+      - proxy_net
+
+networks:
+  # Created by `make up` if missing; it outlives this compose (the reverse
+  # proxy uses it too).
+  proxy_net:
+    external: true

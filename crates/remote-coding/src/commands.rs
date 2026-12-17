@@ -69,7 +69,7 @@ pub(crate) fn pair(name: &str, local: bool) -> Outcome {
     println!("Scan this with the phone's camera (valid for {expires_in} s, one phone):");
     println!("{url}");
     if local {
-        println!("The phone must be on adb reverse to this PC first (make adb).");
+        println!("The phone must be on adb reverse to this PC first (make phone).");
     }
     println!("Then sign in with a code from the authenticator app.");
     Ok(())

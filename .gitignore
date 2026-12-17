@@ -8,8 +8,9 @@ __pycache__/
 /web/dist
 /web/coverage
 
-# Local credentials and data
+# Local credentials, data and this machine's make settings
 .env
+local.mk
 
 # Editor / OS
 .DS_Store

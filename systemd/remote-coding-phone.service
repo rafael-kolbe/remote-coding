@@ -1,0 +1,18 @@
+# Keeps the phone reachable through adb while remote control is on: when the
+# phone drops out of adb (the Wi-Fi changed, the router restarted, adb
+# restarted), finds it again on the network and points its localhost:8084 at
+# the daemon's local socket. See scripts/phone.py.
+#
+# Started and stopped only with `make online` / `make offline`, like the
+# Remote Control unit: no [Install] section. Installed by
+# `make service-install` when adb is installed, which fills in the paths.
+
+[Unit]
+Description=remote-coding: keep the phone connected through adb
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=@PYTHON@ @SCRIPT@ watch --adb @ADB@
+Restart=on-failure
+RestartSec=10

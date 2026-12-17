@@ -5,9 +5,11 @@
 #   Control included) have the desktop MCP tools: they start
 #   `remote-coding mcp` inside it with `docker exec`;
 # - the screen daemon serves the phone's PWA to paired phones signed in with
-#   a TOTP code, two ways: through the domain (Cloudflare Access, the tunnel,
-#   then nginx on the `proxy_net` network, which needs .env) and through
-#   `adb reverse` into a socket in the data directory (`make adb`).
+#   a TOTP code, two ways: through `adb reverse` into a socket in the data
+#   directory (`make adb`, the way every install has) and, optionally,
+#   through a domain (Cloudflare Access, a tunnel, then a reverse proxy on
+#   the `proxy_net` network: `docker-compose.domain.yml`, used when .env
+#   exists).
 # Stopped, neither exists: sessions simply have no desktop tools, and Remote
 # Control itself keeps working without them.
 #
@@ -16,8 +18,10 @@
 
 services:
   remote-coding:
+    # The release's ready-made image, or one built here (`make up` picks:
+    # BUILD=1, or no image published for this version).
     build: .
-    image: remote-coding:local
+    image: ${REMOTE_CODING_IMAGE:-remote-coding:local}
     container_name: remote-coding
     # Never on its own: running is the decision to allow remote control.
     restart: "no"
@@ -25,10 +29,9 @@ services:
     # The host user: the X server and the session bus only accept their
     # owner, and files the tools touch keep the right owner.
     user: "${HOST_UID:?run through make up}:${HOST_GID:?run through make up}"
-    # No published port: the domain comes in from nginx on `proxy_net`, the
-    # local way through the socket in the data directory.
-    networks:
-      - proxy_net
+    # No published port: the local way comes in through the socket in the
+    # data directory; the domain, when set up, from a reverse proxy on
+    # `proxy_net` (docker-compose.domain.yml).
     # The way in through the domain: REMOTE_CODING_LISTEN (the proxy
     # network), the public URL and the Access application (see
     # .env.example and docs/cloudflare-access.md). Without .env the daemon
@@ -68,17 +71,14 @@ services:
       # Application entries, read-only. Whole trees, because some entries are
       # relative symlinks into their surroundings (../discord/…, flatpak's
       # app/…/export).
+      # Flatpak, snap and the user's own entries exist only on some systems:
+      # `make up` passes an empty directory for the missing ones, since Docker
+      # would otherwise create them on the host, owned by root.
       - /usr/share:/host/usr-share:ro
-      - ${HOME}/.local/share/flatpak:/host/flatpak-user:ro
-      - /var/lib/snapd/desktop:/host/snapd-desktop:ro
-      - ${HOME}/.local/share/applications:/host/home-data/applications:ro
+      - ${FLATPAK_USER_DIR:?run through make up}:/host/flatpak-user:ro
+      - ${SNAP_DESKTOP_DIR:?run through make up}:/host/snapd-desktop:ro
+      - ${USER_APPS_DIR:?run through make up}:/host/home-data/applications:ro
       # The data directory, on the host so pairings, sessions and the audit
       # log outlive the container. `make up` creates it with mode 700; the
       # daemon refuses to start if others can read it.
       - ${HOME}/.local/share/remote-coding:/data
-
-networks:
-  # Created by `make up` (and by my-server's proxy) if missing: it outlives
-  # both composes.
-  proxy_net:
-    external: true

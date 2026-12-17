@@ -4,7 +4,7 @@
 
 import "./style.css";
 import { AuthApi, endMessage, pairCodeFrom, stepMessage, switchLabel } from "./auth";
-import { Connection, type Status } from "./connection";
+import { Connection, isLocal, LOCAL_HELP, statusText, type Status } from "./connection";
 import { type Gesture, Gestures } from "./gestures";
 import { newBuildServed, reloadAllowed } from "./update";
 import { ScrollAccumulator, keyCombination, textMessages } from "./input";
@@ -144,6 +144,22 @@ const runningBuild = document.querySelector<HTMLScriptElement>('script[type="mod
 /** Kept across the reload itself, to keep reloads from looping. */
 const LAST_RELOAD_KEY = "remote-coding:last-reload";
 
+/** Through adb, a long drop gets advice on what to check on the phone. */
+const local = isLocal(location.hostname);
+let linkStatus: Status = "connecting";
+/** When the link last went down; null while it is up. */
+let downSince: number | null = null;
+
+function showStatus(): void {
+  status.textContent = statusText(linkStatus, local, downSince === null ? 0 : Date.now() - downSince);
+}
+
+// The advice appears while retries keep failing, with no new status to
+// trigger it.
+setInterval(() => {
+  if (downSince !== null) showStatus();
+}, 5000);
+
 function setStatus(value: Status): void {
   if (value === "open" && runningBuild !== null) {
     // Connected (after a deploy, or opening): reload if the build changed.
@@ -166,7 +182,13 @@ function setStatus(value: Status): void {
     void refresh();
   }
   status.className = value;
-  status.textContent = value === "open" ? "" : value === "connecting" ? "conectando…" : "desconectado";
+  linkStatus = value;
+  if (value === "open") {
+    downSince = null;
+  } else {
+    downSince ??= Date.now();
+  }
+  showStatus();
   if (value === "open") {
     // A new connection starts with the daemon's default size: ask again.
     lastConfigure = { width: 0, height: 0 };
@@ -508,7 +530,7 @@ async function refresh(note: string | null = null): Promise<void> {
   if (current === null) {
     // The PC is not reachable: the connection keeps retrying, or this page
     // tries again when it is opened next.
-    if (!streaming) showPanel("Sem conexão com o PC.", note, false);
+    if (!streaming) showPanel(local ? LOCAL_HELP : "Sem conexão com o PC.", note, false);
     return;
   }
   // The other way in (local via adb, or the domain), in the menu and

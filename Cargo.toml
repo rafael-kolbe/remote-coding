@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 edition = "2024"
 rust-version = "1.100"
-license = "UNLICENSED"
+license = "MIT"
 publish = false
 
 # The compiler is the first reviewer here: lints are strict, and `make check`
