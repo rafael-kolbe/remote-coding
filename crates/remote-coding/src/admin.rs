@@ -1,7 +1,8 @@
 //! The PC-only channel to the running daemon: `remote-coding pair`,
 //! `devices` and `control` reach it over a unix socket in the data
-//! directory. Revoking a device or switching control off must act on the
-//! daemon's open connections, which only the daemon holds.
+//! directory, and so does the MCP server, to tell the phones what Claude
+//! does. Revoking a device, switching control off or showing Claude's work
+//! must act on the daemon's open connections, which only the daemon holds.
 //!
 //! Never over the network: the socket lives in the data directory (mode
 //! `700`), so only the PC's user, in front of it, can use it. One request
@@ -18,6 +19,8 @@ use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _},
     net::UnixListener,
 };
+
+use protocol::{ClaudeActivity, MAX_ACTIVITY_DETAIL_CHARS, MAX_ACTIVITY_TOOL_CHARS};
 
 use crate::{
     auth::{self, Auth, AuthError, DataDir, DeviceSummary},
@@ -56,6 +59,17 @@ pub(crate) enum Request {
         /// The new setting.
         allowed: Option<bool>,
     },
+    /// Claude started or ended a desktop tool call (from the MCP server):
+    /// passed on to the connected phones.
+    Activity {
+        /// The MCP tool.
+        tool: String,
+        /// A short detail (see [`ClaudeActivity::detail`]).
+        #[serde(default)]
+        detail: Option<String>,
+        /// True when it starts, false when it ends.
+        running: bool,
+    },
 }
 
 /// The daemon's answer.
@@ -84,6 +98,8 @@ pub(crate) enum Reply {
         /// The setting.
         allowed: bool,
     },
+    /// Passed on.
+    Noted,
     /// The request failed.
     Error {
         /// Why.
@@ -187,7 +203,46 @@ pub(crate) fn answer(auth: &Auth, urls: &PairUrls, request: Request, now: u64) -
                 allowed: *auth.control().borrow(),
             }
         }
+        Request::Activity {
+            tool,
+            detail,
+            running,
+        } => match activity(&tool, detail.as_deref(), running) {
+            Some(activity) => {
+                auth.set_activity(activity);
+                Reply::Noted
+            }
+            None => Reply::Error {
+                message: format!("not a tool name: {tool:?}"),
+            },
+        },
     }
+}
+
+/// What the phones are shown of a tool call: a tool name as the MCP
+/// server has them, and a detail without control characters, both short.
+/// The phone shows them as text, never markup; this keeps them small and
+/// on one line.
+fn activity(tool: &str, detail: Option<&str>, running: bool) -> Option<ClaudeActivity> {
+    let valid = !tool.is_empty()
+        && tool.chars().count() <= MAX_ACTIVITY_TOOL_CHARS
+        && tool.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+    if !valid {
+        return None;
+    }
+    let detail = detail
+        .map(|text| {
+            text.chars()
+                .filter(|c| !c.is_control())
+                .take(MAX_ACTIVITY_DETAIL_CHARS)
+                .collect::<String>()
+        })
+        .filter(|text| !text.trim().is_empty());
+    Some(ClaudeActivity {
+        tool: tool.to_owned(),
+        detail,
+        running,
+    })
 }
 
 /// Sends `request` to the daemon using `dir` and waits for its reply.
@@ -342,6 +397,44 @@ mod tests {
             ),
             Reply::Control { allowed: false }
         );
+    }
+
+    #[test]
+    fn activity_reaches_the_phones_only_short_and_clean() {
+        let (_root, dir) = data_dir();
+        let auth = Auth::open(dir, true).unwrap();
+        let mut phones = auth.activity();
+        let tell = |tool: &str, detail: Option<&str>| {
+            answer(
+                &auth,
+                &PairUrls::default(),
+                Request::Activity {
+                    tool: tool.into(),
+                    detail: detail.map(Into::into),
+                    running: true,
+                },
+                0,
+            )
+        };
+        assert_eq!(tell("paste", Some("120")), Reply::Noted);
+        assert!(phones.has_changed().unwrap());
+        assert_eq!(
+            *phones.borrow_and_update(),
+            Some(ClaudeActivity {
+                tool: "paste".into(),
+                detail: Some("120".into()),
+                running: true,
+            })
+        );
+        let long = format!("Slack\n{}", "x".repeat(100));
+        assert_eq!(tell("open_app", Some(&long)), Reply::Noted);
+        let detail = phones.borrow_and_update().clone().unwrap().detail.unwrap();
+        assert_eq!(detail.chars().count(), MAX_ACTIVITY_DETAIL_CHARS);
+        assert!(detail.starts_with("Slackxxx"), "{detail}");
+        for bad in ["", "Click", "<b>", "click now", &"a".repeat(33)] {
+            assert!(matches!(tell(bad, None), Reply::Error { .. }), "{bad:?}");
+        }
+        assert!(!phones.has_changed().unwrap(), "refused ones are not shown");
     }
 
     #[tokio::test]

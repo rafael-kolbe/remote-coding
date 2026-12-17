@@ -3,11 +3,13 @@
 // connection. Logic worth testing lives in those modules, not here.
 
 import "./style.css";
+import { activityText } from "./activity";
 import { AuthApi, endMessage, pairCodeFrom, stepMessage, switchLabel } from "./auth";
 import { Connection, isLocal, LOCAL_HELP, statusText, type Status } from "./connection";
 import { type Gesture, Gestures } from "./gestures";
 import { newBuildServed, reloadAllowed } from "./update";
 import { ScrollAccumulator, keyCombination, textMessages } from "./input";
+import type { ClaudeActivity } from "./protocol/ClaudeActivity";
 import type { ClientMessage } from "./protocol/ClientMessage";
 import {
   type Canvas,
@@ -50,6 +52,7 @@ const authNote = element("auth-note", HTMLParagraphElement);
 const loginForm = element("login", HTMLFormElement);
 const codeInput = element("code", HTMLInputElement);
 const viewOnly = element("view-only", HTMLDivElement);
+const activityLine = element("activity", HTMLDivElement);
 const context = canvas.getContext("2d");
 if (context === null) {
   throw new Error("no 2D canvas");
@@ -150,6 +153,22 @@ let linkStatus: Status = "connecting";
 /** When the link last went down; null while it is up. */
 let downSince: number | null = null;
 
+/** Claude's latest desktop action and when it arrived. */
+let lastActivity: { activity: ClaudeActivity; at: number } | null = null;
+
+function showActivity(): void {
+  const text = lastActivity === null ? null : activityText(lastActivity.activity, Date.now() - lastActivity.at);
+  if (text === null) lastActivity = null;
+  activityLine.hidden = text === null;
+  activityLine.textContent = text ?? "";
+  activityLine.classList.toggle("running", lastActivity?.activity.running ?? false);
+}
+
+// "há 12 s" counts up, and a finished action hides once it is old.
+setInterval(() => {
+  if (lastActivity !== null) showActivity();
+}, 1000);
+
 function showStatus(): void {
   status.textContent = statusText(linkStatus, local, downSince === null ? 0 : Date.now() - downSince);
 }
@@ -206,6 +225,11 @@ const connection = new Connection(`${location.protocol === "https:" ? "wss" : "w
     if (message.type === "control") {
       controlAllowed = message.allowed;
       viewOnly.hidden = message.allowed;
+      return;
+    }
+    if (message.type === "activity") {
+      lastActivity = { activity: message.activity, at: Date.now() };
+      showActivity();
       return;
     }
     if (message.type === "ended") {

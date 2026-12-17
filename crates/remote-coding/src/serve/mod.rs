@@ -48,7 +48,9 @@ use axum::{
 };
 use desktop::{Frame, ImageFormat, InputSink, ScaledView, ScreenSource, Size};
 use futures_util::{SinkExt as _, StreamExt as _, stream::SplitSink};
-use protocol::{ClientMessage, EndReason, MAX_TEXT_CHARS, ServerMessage, Way, WayIn};
+use protocol::{
+    ClaudeActivity, ClientMessage, EndReason, MAX_TEXT_CHARS, ServerMessage, Way, WayIn,
+};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 use tower_http::services::ServeDir;
@@ -452,6 +454,9 @@ async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
     let _ = notices.try_send(ServerMessage::Control {
         allowed: *control.borrow_and_update(),
     });
+    let mut activity = auth.activity();
+    // A call that ended before this phone came is old news; one running is not.
+    pass_on_activity(&notices, &mut activity, true);
     let mut frames = tokio::spawn(stream_frames(
         sender,
         desktop.screen.clone(),
@@ -489,6 +494,12 @@ async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
                 }
                 continue;
             }
+            changed = activity.changed() => {
+                if changed.is_ok() {
+                    pass_on_activity(&notices, &mut activity, false);
+                }
+                continue;
+            }
         };
         let text = match message {
             Some(Ok(Message::Text(text))) => text,
@@ -514,18 +525,8 @@ async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
                     event["device"] = json!(device);
                     auth.audit().record("input", event);
                 }
-                let change = control::Held::change(&input);
                 // Awaited before the next message, so input keeps its order.
-                let (screen, sink) = (desktop.screen.clone(), desktop.input.clone());
-                let applied = tokio::task::spawn_blocking(move || {
-                    control::apply(screen.as_ref(), sink.as_ref(), input)
-                })
-                .await
-                .unwrap_or_else(|error| Err(format!("input did not finish: {error}")));
-                if let (Ok(()), Some(change)) = (&applied, change) {
-                    held.record(change);
-                }
-                applied
+                apply_input(&desktop, &mut held, input).await
             }
         };
         if let Err(error) = outcome {
@@ -545,6 +546,39 @@ async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
     }
     auth.audit()
         .record("disconnected", json!({ "device": device, "reason": ended }));
+}
+
+/// Acts on one input message from the phone, keeping track of the buttons
+/// it leaves pressed.
+async fn apply_input(
+    desktop: &Desktop,
+    held: &mut control::Held,
+    input: ClientMessage,
+) -> Result<(), String> {
+    let change = control::Held::change(&input);
+    let (screen, sink) = (desktop.screen.clone(), desktop.input.clone());
+    let applied =
+        tokio::task::spawn_blocking(move || control::apply(screen.as_ref(), sink.as_ref(), input))
+            .await
+            .unwrap_or_else(|error| Err(format!("input did not finish: {error}")));
+    if let (Ok(()), Some(change)) = (&applied, change) {
+        held.record(change);
+    }
+    applied
+}
+
+/// Tells the phone what Claude does now (only when a tool runs, with
+/// `only_running`). A phone too far behind to take it misses a step of a
+/// display, nothing more.
+fn pass_on_activity(
+    notices: &mpsc::Sender<ServerMessage>,
+    activity: &mut watch::Receiver<Option<ClaudeActivity>>,
+    only_running: bool,
+) {
+    let now = activity.borrow_and_update().clone();
+    if let Some(now) = now.filter(|now| now.running || !only_running) {
+        let _ = notices.try_send(ServerMessage::Activity { activity: now });
+    }
 }
 
 /// Lets go of the buttons a connection left pressed (a drag cut short).

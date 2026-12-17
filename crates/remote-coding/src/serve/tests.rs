@@ -10,7 +10,7 @@ use desktop::{
     input::Press,
 };
 use futures_util::{SinkExt as _, StreamExt as _};
-use protocol::{EndReason, ServerMessage};
+use protocol::{ClaudeActivity, EndReason, ServerMessage};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -310,6 +310,21 @@ async fn next_control(client: &mut Client) -> bool {
             }
             Some(_) => {}
             None => panic!("no control message within 5 s"),
+        }
+    }
+}
+
+/// The next activity message, skipping frames and other messages.
+async fn next_activity(client: &mut Client) -> ClaudeActivity {
+    loop {
+        match next_within(client, Duration::from_secs(5)).await {
+            Some(Message::Text(text)) => {
+                if let ServerMessage::Activity { activity } = serde_json::from_str(&text).unwrap() {
+                    return activity;
+                }
+            }
+            Some(_) => {}
+            None => panic!("no activity message within 5 s"),
         }
     }
 }
@@ -735,6 +750,52 @@ async fn signing_out_ends_the_stream_and_the_session() {
         .await
         .unwrap_err();
     assert!(error.contains("401"), "{error}");
+}
+
+#[tokio::test]
+async fn phones_see_what_claude_does() {
+    let daemon = Daemon::start(320, 240).await;
+    let activity = |running| ClaudeActivity {
+        tool: "paste".into(),
+        detail: Some("12".into()),
+        running,
+    };
+    let mut early = daemon.connect().await;
+    daemon.auth.set_activity(activity(true));
+    assert_eq!(next_activity(&mut early).await, activity(true));
+    let mut late = daemon.connect().await;
+    assert_eq!(
+        next_activity(&mut late).await,
+        activity(true),
+        "a phone that comes while a tool runs is told"
+    );
+    daemon.auth.set_activity(activity(false));
+    assert_eq!(next_activity(&mut early).await, activity(false));
+    assert_eq!(next_activity(&mut late).await, activity(false));
+}
+
+#[tokio::test]
+async fn a_tool_that_ended_before_the_phone_came_is_not_shown() {
+    let daemon = Daemon::start(320, 240).await;
+    daemon.auth.set_activity(ClaudeActivity {
+        tool: "click".into(),
+        detail: None,
+        running: false,
+    });
+    let mut client = daemon.connect().await;
+    loop {
+        match next_within(&mut client, Duration::from_millis(500)).await {
+            Some(Message::Text(text)) => assert!(
+                !matches!(
+                    serde_json::from_str(&text).unwrap(),
+                    ServerMessage::Activity { .. }
+                ),
+                "{text}"
+            ),
+            Some(_) => {}
+            None => break,
+        }
+    }
 }
 
 #[tokio::test]

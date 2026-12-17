@@ -162,6 +162,13 @@ pub enum ServerMessage {
         /// True when input messages are acted on.
         allowed: bool,
     },
+    /// What Claude does on the desktop through the MCP tools: sent when a
+    /// tool starts and when it ends (and on connect, while one runs), so the
+    /// phone knows Claude is at work without watching for changes.
+    Activity {
+        /// The tool and how it went.
+        activity: ClaudeActivity,
+    },
     /// The session is over; the server closes the connection next. The
     /// phone must sign in again (or pair again, if revoked) rather than
     /// reconnect.
@@ -170,6 +177,24 @@ pub enum ServerMessage {
         reason: EndReason,
     },
 }
+
+/// One desktop tool call by Claude.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ClaudeActivity {
+    /// The MCP tool: `click`, `paste`, `screenshot`…
+    pub tool: String,
+    /// A short, harmless detail: the characters typed or pasted (a count,
+    /// never the text), the keys pressed, the app, site or file opened.
+    pub detail: Option<String>,
+    /// True while the tool runs, false once it ended.
+    pub running: bool,
+}
+
+/// The longest [`ClaudeActivity::tool`] the daemon passes on.
+pub const MAX_ACTIVITY_TOOL_CHARS: usize = 32;
+/// The longest [`ClaudeActivity::detail`] the daemon passes on.
+pub const MAX_ACTIVITY_DETAIL_CHARS: usize = 60;
 
 /// Why a session ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -343,6 +368,18 @@ mod tests {
         assert_eq!(ended, json!({"type": "ended", "reason": "logged_out"}));
         let control = serde_json::to_value(ServerMessage::Control { allowed: false }).unwrap();
         assert_eq!(control, json!({"type": "control", "allowed": false}));
+        let activity = serde_json::to_value(ServerMessage::Activity {
+            activity: ClaudeActivity {
+                tool: "paste".into(),
+                detail: Some("120".into()),
+                running: true,
+            },
+        })
+        .unwrap();
+        assert_eq!(
+            activity,
+            json!({"type": "activity", "activity": {"tool": "paste", "detail": "120", "running": true}})
+        );
     }
 
     #[test]
