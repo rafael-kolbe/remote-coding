@@ -729,3 +729,85 @@ async fn input_is_audited_without_the_typed_text() {
     assert_eq!(input["chars"], 11);
     assert!(log.contains("\"connected\""));
 }
+
+#[tokio::test]
+async fn a_drag_presses_moves_and_releases_and_audits_only_its_ends() {
+    let daemon = Daemon::start(320, 240).await;
+    let mut client = daemon.connect().await;
+    for message in [
+        json!({"type": "press", "x": 10, "y": 20, "button": "left"}),
+        json!({"type": "move", "x": 50, "y": 60}),
+        json!({"type": "move", "x": 90, "y": 100}),
+        json!({"type": "release", "x": 100, "y": 110, "button": "left"}),
+    ] {
+        send_and_settle(&mut client, message).await;
+    }
+    assert_eq!(
+        daemon.desktop.events(),
+        [
+            InputEvent::Move(Point::new(10, 20)),
+            InputEvent::Button(MouseButton::Left, Press::Down),
+            InputEvent::Move(Point::new(50, 60)),
+            InputEvent::Move(Point::new(90, 100)),
+            InputEvent::Move(Point::new(100, 110)),
+            InputEvent::Button(MouseButton::Left, Press::Up),
+        ]
+    );
+    let log = fs::read_to_string(daemon.data.path().join("audit.jsonl")).unwrap();
+    let kinds: Vec<String> = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["event"] == "input")
+        .map(|event| event["kind"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kinds, ["press", "release"]);
+}
+
+/// Waits until the fake desktop has recorded `event` last.
+async fn last_event_becomes(daemon: &Daemon, event: InputEvent) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while daemon.desktop.events().last() != Some(&event) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("never got {event:?}: {:?}", daemon.desktop.events()));
+}
+
+#[tokio::test]
+async fn a_button_left_down_is_released_when_the_phone_goes_away() {
+    let daemon = Daemon::start(320, 240).await;
+    let mut client = daemon.connect().await;
+    send_and_settle(
+        &mut client,
+        json!({"type": "press", "x": 10, "y": 20, "button": "left"}),
+    )
+    .await;
+    drop(client);
+    last_event_becomes(&daemon, InputEvent::Button(MouseButton::Left, Press::Up)).await;
+}
+
+#[tokio::test]
+async fn a_button_left_down_is_released_when_control_is_switched_off() {
+    let daemon = Daemon::start(320, 240).await;
+    let mut client = daemon.connect().await;
+    assert!(next_control(&mut client).await);
+    send_and_settle(
+        &mut client,
+        json!({"type": "press", "x": 10, "y": 20, "button": "right"}),
+    )
+    .await;
+    daemon.auth.set_control(false);
+    assert!(!next_control(&mut client).await);
+    last_event_becomes(&daemon, InputEvent::Button(MouseButton::Right, Press::Up)).await;
+    // The release is not repeated when the connection ends.
+    drop(client);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let ups = daemon
+        .desktop
+        .events()
+        .iter()
+        .filter(|event| matches!(event, InputEvent::Button(_, Press::Up)))
+        .count();
+    assert_eq!(ups, 1);
+}

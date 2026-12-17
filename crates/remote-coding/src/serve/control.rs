@@ -5,7 +5,10 @@
 //! against the screen as it is now, so a stale view cannot send input off
 //! the desktop.
 
-use desktop::{InputSink, KeyCombo, MouseButton, Point, ScreenSource, input};
+use desktop::{
+    InputSink, KeyCombo, MouseButton, Point, ScreenSource,
+    input::{self, Press},
+};
 use protocol::{Button, ClientMessage, Direction, MAX_TEXT_CHARS};
 
 /// Applies one input message. Blocking: run it off the async threads.
@@ -43,6 +46,17 @@ pub(crate) fn apply(
             }
             input::click(sink, on_screen(x, y)?, mouse_button(button), count)
         }
+        ClientMessage::Press { x, y, button } => {
+            let point = on_screen(x, y)?;
+            sink.move_pointer(point)
+                .and_then(|()| sink.button(mouse_button(button), Press::Down))
+        }
+        ClientMessage::Release { x, y, button } => {
+            let point = on_screen(x, y)?;
+            // Let go even if the move fails: a button must not stay down.
+            let moved = sink.move_pointer(point);
+            sink.button(mouse_button(button), Press::Up).and(moved)
+        }
         ClientMessage::Scroll {
             x,
             y,
@@ -68,6 +82,54 @@ pub(crate) fn apply(
     result.map_err(|error| error.to_string())
 }
 
+/// Mouse buttons a connection pressed and has not released yet. The
+/// connection lets go of them when it ends or loses control, so a dropped
+/// drag (phone locked, network gone) never leaves a button down on the PC.
+#[derive(Debug, Default)]
+pub(crate) struct Held(Vec<Button>);
+
+impl Held {
+    /// What `message` would change once applied: a button and whether it
+    /// ends up down.
+    pub(crate) const fn change(message: &ClientMessage) -> Option<(Button, bool)> {
+        match message {
+            ClientMessage::Press { button, .. } => Some((*button, true)),
+            ClientMessage::Release { button, .. } => Some((*button, false)),
+            _ => None,
+        }
+    }
+
+    /// Records a change that was applied.
+    pub(crate) fn record(&mut self, (button, down): (Button, bool)) {
+        self.0.retain(|held| *held != button);
+        if down {
+            self.0.push(button);
+        }
+    }
+
+    /// The buttons still down, forgetting them.
+    pub(crate) fn take(&mut self) -> Vec<Button> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+/// Lets go of `buttons` where the pointer is.
+///
+/// # Errors
+///
+/// The first failure; every button is still tried.
+pub(crate) fn release(sink: &dyn InputSink, buttons: &[Button]) -> Result<(), String> {
+    let mut result = Ok(());
+    for button in buttons {
+        if let Err(error) = sink.button(mouse_button(*button), Press::Up)
+            && result.is_ok()
+        {
+            result = Err(error.to_string());
+        }
+    }
+    result
+}
+
 const fn mouse_button(button: Button) -> MouseButton {
     match button {
         Button::Left => MouseButton::Left,
@@ -87,11 +149,19 @@ const fn scroll_direction(direction: Direction) -> input::ScrollDirection {
 
 /// What the audit log keeps of an input message: what kind, and where. Of
 /// typed text only its length: the PC's passwords are typed this way too.
-pub(crate) fn describe(message: &ClientMessage) -> serde_json::Value {
+/// Nothing of a move: a drag sends one per frame, and its press and release
+/// already say where it went.
+pub(crate) fn describe(message: &ClientMessage) -> Option<serde_json::Value> {
     use serde_json::json;
-    match message {
+    Some(match message {
         ClientMessage::Configure { .. } => json!({ "kind": "configure" }),
-        ClientMessage::Move { x, y } => json!({ "kind": "move", "x": x, "y": y }),
+        ClientMessage::Move { .. } => return None,
+        ClientMessage::Press { x, y, button } => {
+            json!({ "kind": "press", "x": x, "y": y, "button": button })
+        }
+        ClientMessage::Release { x, y, button } => {
+            json!({ "kind": "release", "x": x, "y": y, "button": button })
+        }
         ClientMessage::Click {
             x,
             y,
@@ -106,7 +176,7 @@ pub(crate) fn describe(message: &ClientMessage) -> serde_json::Value {
         } => json!({ "kind": "scroll", "x": x, "y": y, "direction": direction, "amount": amount }),
         ClientMessage::Key { keys } => json!({ "kind": "key", "keys": keys }),
         ClientMessage::Text { text } => json!({ "kind": "text", "chars": text.chars().count() }),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -117,7 +187,8 @@ mod tests {
     fn typed_text_is_described_by_its_length_only() {
         let described = describe(&ClientMessage::Text {
             text: "hunter2 é".into(),
-        });
+        })
+        .unwrap();
         assert_eq!(described, serde_json::json!({ "kind": "text", "chars": 9 }));
         assert!(!described.to_string().contains("hunter2"));
     }
@@ -129,14 +200,52 @@ mod tests {
             y: 20,
             button: Button::Right,
             count: 1,
-        });
+        })
+        .unwrap();
         assert_eq!(
             described,
             serde_json::json!({ "kind": "click", "x": 10, "y": 20, "button": "right", "count": 1 })
         );
         let key = describe(&ClientMessage::Key {
             keys: "ctrl+c".into(),
-        });
+        })
+        .unwrap();
         assert_eq!(key["keys"], "ctrl+c");
+    }
+
+    #[test]
+    fn a_drag_is_audited_by_its_ends_not_its_moves() {
+        assert_eq!(describe(&ClientMessage::Move { x: 1, y: 2 }), None);
+        let press = describe(&ClientMessage::Press {
+            x: 1,
+            y: 2,
+            button: Button::Left,
+        })
+        .unwrap();
+        assert_eq!(press["kind"], "press");
+        assert_eq!(press["button"], "left");
+    }
+
+    #[test]
+    fn held_buttons_follow_presses_and_releases() {
+        let mut held = Held::default();
+        let press = ClientMessage::Press {
+            x: 0,
+            y: 0,
+            button: Button::Left,
+        };
+        let release = ClientMessage::Release {
+            x: 0,
+            y: 0,
+            button: Button::Left,
+        };
+        assert_eq!(Held::change(&ClientMessage::Move { x: 0, y: 0 }), None);
+        held.record(Held::change(&press).unwrap());
+        held.record(Held::change(&press).unwrap());
+        assert_eq!(held.take(), [Button::Left], "pressed twice, held once");
+        assert_eq!(held.take(), []);
+        held.record(Held::change(&press).unwrap());
+        held.record(Held::change(&release).unwrap());
+        assert_eq!(held.take(), []);
     }
 }

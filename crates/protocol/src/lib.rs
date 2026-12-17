@@ -57,6 +57,27 @@ pub enum ClientMessage {
         /// 1 to 3.
         count: u8,
     },
+    /// Moves to a screen pixel and holds a button down there: the start of
+    /// a drag, which [`ClientMessage::Move`] carries on. The daemon lets go
+    /// of any button still held when the connection ends or loses control.
+    Press {
+        /// Screen pixel, from the left of the desktop.
+        x: i32,
+        /// Screen pixel, from the top of the desktop.
+        y: i32,
+        /// Which button.
+        button: Button,
+    },
+    /// Moves to a screen pixel and lets go of a button there: the end of a
+    /// drag.
+    Release {
+        /// Screen pixel, from the left of the desktop.
+        x: i32,
+        /// Screen pixel, from the top of the desktop.
+        y: i32,
+        /// Which button.
+        button: Button,
+    },
     /// Scrolls the wheel at a screen pixel.
     Scroll {
         /// Screen pixel, from the left of the desktop.
@@ -81,7 +102,7 @@ pub enum ClientMessage {
 }
 
 /// A mouse button the phone can click.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
 pub enum Button {

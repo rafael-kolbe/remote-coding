@@ -94,3 +94,51 @@ describe("cancel", () => {
     expect(g.up(2, at(1, 1), 20)).toEqual([{ kind: "tap", at: at(1, 1) }]);
   });
 });
+
+describe("drag mode", () => {
+  function dragging(): Gestures {
+    const g = new Gestures();
+    g.dragMode = true;
+    return g;
+  }
+
+  it("turns a one-finger move into a drag from where it touched down", () => {
+    const g = dragging();
+    g.down(1, at(10, 10), 0);
+    expect(g.move(1, at(12, 11), 10)).toEqual([]);
+    const past = 10 + TAP_SLOP + 1;
+    expect(g.move(1, at(past, 10), 20)).toEqual([
+      { kind: "dragStart", at: at(10, 10) },
+      { kind: "dragMove", at: at(past, 10) },
+    ]);
+    expect(g.move(1, at(40, 50), 30)).toEqual([{ kind: "dragMove", at: at(40, 50) }]);
+    expect(g.up(1, at(41, 51), 40)).toEqual([{ kind: "dragEnd", at: at(41, 51) }]);
+  });
+
+  it("keeps taps and long presses as they are", () => {
+    const g = dragging();
+    g.down(1, at(10, 10), 0);
+    expect(g.up(1, at(11, 10), 50)).toEqual([{ kind: "tap", at: at(10, 10) }]);
+    g.down(2, at(100, 100), 1000);
+    expect(g.tick(1000 + LONG_PRESS_MS)).toEqual([{ kind: "longPress", at: at(100, 100) }]);
+    expect(g.move(2, at(200, 200), 1600)).toEqual([]);
+    expect(g.up(2, at(200, 200), 1700)).toEqual([]);
+  });
+
+  it("ends the drag when a second finger comes or the touch is taken away", () => {
+    const g = dragging();
+    g.down(1, at(0, 0), 0);
+    g.move(1, at(50, 0), 10);
+    expect(g.down(2, at(100, 100), 20)).toEqual([{ kind: "dragEnd", at: at(50, 0) }]);
+    const h = dragging();
+    h.down(1, at(0, 0), 0);
+    h.move(1, at(50, 0), 10);
+    expect(h.cancel(1)).toEqual([{ kind: "dragEnd", at: at(50, 0) }]);
+  });
+
+  it("pans the view when off", () => {
+    const g = new Gestures();
+    g.down(1, at(0, 0), 0);
+    expect(g.move(1, at(50, 0), 10)).toEqual([{ kind: "pan", delta: at(50, 0) }]);
+  });
+});

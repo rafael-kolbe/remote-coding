@@ -41,7 +41,31 @@ button: Button,
 /**
  * 1 to 3.
  */
-count: number, } | { "type": "scroll", 
+count: number, } | { "type": "press", 
+/**
+ * Screen pixel, from the left of the desktop.
+ */
+x: number, 
+/**
+ * Screen pixel, from the top of the desktop.
+ */
+y: number, 
+/**
+ * Which button.
+ */
+button: Button, } | { "type": "release", 
+/**
+ * Screen pixel, from the left of the desktop.
+ */
+x: number, 
+/**
+ * Screen pixel, from the top of the desktop.
+ */
+y: number, 
+/**
+ * Which button.
+ */
+button: Button, } | { "type": "scroll", 
 /**
  * Screen pixel, from the left of the desktop.
  */

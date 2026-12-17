@@ -219,6 +219,20 @@ function pointAt(event: MouseEvent): { x: number; y: number } {
   return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
 }
 
+/** Where a drag in progress holds the button; null when none is. */
+let dragAt: { x: number; y: number } | null = null;
+/** A move waiting for the next animation frame. */
+let dragMoveFrame: number | null = null;
+
+const dragModeButton = element("drag-mode", HTMLButtonElement);
+dragModeButton.addEventListener("click", () => {
+  gestures.dragMode = !gestures.dragMode;
+  dragModeButton.classList.toggle("on", gestures.dragMode);
+  dragModeButton.setAttribute("aria-pressed", String(gestures.dragMode));
+  dragModeButton.title = gestures.dragMode ? "Um dedo arrasta no PC" : "Um dedo move a vista";
+  showError(gestures.dragMode ? "Um dedo arrasta no PC (dois dedos: zoom)" : "Um dedo move a vista");
+});
+
 function act(gesture: Gesture): void {
   if (view === null || viewport === null) return;
   const info = canvasInfo();
@@ -251,6 +265,33 @@ function act(gesture: Gesture): void {
       viewport = pan(viewport, view, info, gesture.delta);
       draw();
       return;
+    case "dragStart": {
+      const target = screenPixel(viewport, view, gesture.at);
+      // Started off the picture (the black bars): nothing to grab.
+      dragAt = target;
+      if (target !== null) send({ type: "press", ...target, button: "left" });
+      return;
+    }
+    case "dragMove": {
+      const target = screenPixel(viewport, view, gesture.at);
+      if (dragAt === null || target === null) return;
+      dragAt = target;
+      // At most one move per frame: touch events come faster than the
+      // screen is redrawn, and every move costs a round of X input.
+      dragMoveFrame ??= requestAnimationFrame(() => {
+        dragMoveFrame = null;
+        if (dragAt !== null) send({ type: "move", ...dragAt });
+      });
+      return;
+    }
+    case "dragEnd": {
+      if (dragMoveFrame !== null) cancelAnimationFrame(dragMoveFrame);
+      dragMoveFrame = null;
+      const target = screenPixel(viewport, view, gesture.at) ?? dragAt;
+      if (dragAt !== null && target !== null) send({ type: "release", ...target, button: "left" });
+      dragAt = null;
+      return;
+    }
     case "pinch":
       lastTap = null;
       viewport = zoomAt(viewport, view, info, gesture.center, gesture.factor);

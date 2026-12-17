@@ -48,7 +48,7 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | Screen daemon: routes, capture loop, input (`control.rs`), frame pacing (`pacer.rs`) | `crates/remote-coding/src/serve/` |
 | Who may reach the daemon (Host and Origin checks, security headers) | `crates/remote-coding/src/serve/guard.rs` |
 | PWA: zoom/pan and touch→screen mapping | `web/src/viewport.ts` |
-| PWA: touch gestures (tap, long press, pinch, two-finger scroll) | `web/src/gestures.ts` |
+| PWA: touch gestures (tap, long press, pinch, two-finger scroll, drag mode) | `web/src/gestures.ts` |
 | PWA: phone keyboard and scroll to input messages | `web/src/input.ts` |
 | PWA: WebSocket and reconnection | `web/src/connection.ts` |
 | PWA: reload into a new build after a deploy | `web/src/update.ts` |

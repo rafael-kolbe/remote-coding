@@ -270,6 +270,7 @@ async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
         session.expires.saturating_sub(auth::now()),
     ));
     tokio::pin!(expiry);
+    let mut held = control::Held::default();
 
     let ended = loop {
         let message = tokio::select! {
@@ -286,6 +287,10 @@ async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
             changed = control.changed() => {
                 if changed.is_ok() {
                     let allowed = *control.borrow_and_update();
+                    if !allowed {
+                        // Viewing only from now on: nothing may stay pressed.
+                        release_held(&desktop, &mut held).await;
+                    }
                     let _ = notices.try_send(ServerMessage::Control { allowed });
                 }
                 continue;
@@ -311,16 +316,22 @@ async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
                 Err("direct control is switched off on the PC; viewing only".to_owned())
             }
             Ok(input) => {
-                let mut event = control::describe(&input);
-                event["device"] = json!(device);
-                auth.audit().record("input", event);
+                if let Some(mut event) = control::describe(&input) {
+                    event["device"] = json!(device);
+                    auth.audit().record("input", event);
+                }
+                let change = control::Held::change(&input);
                 // Awaited before the next message, so input keeps its order.
                 let (screen, sink) = (desktop.screen.clone(), desktop.input.clone());
-                tokio::task::spawn_blocking(move || {
+                let applied = tokio::task::spawn_blocking(move || {
                     control::apply(screen.as_ref(), sink.as_ref(), input)
                 })
                 .await
-                .unwrap_or_else(|error| Err(format!("input did not finish: {error}")))
+                .unwrap_or_else(|error| Err(format!("input did not finish: {error}")));
+                if let (Ok(()), Some(change)) = (&applied, change) {
+                    held.record(change);
+                }
+                applied
             }
         };
         if let Err(error) = outcome {
@@ -328,6 +339,7 @@ async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
         }
     };
 
+    release_held(&desktop, &mut held).await;
     if let Some(reason) = ended {
         // The frame loop sends it, closes the socket and stops.
         let _ = notices.send(ServerMessage::Ended { reason }).await;
@@ -339,6 +351,20 @@ async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
     }
     auth.audit()
         .record("disconnected", json!({ "device": device, "reason": ended }));
+}
+
+/// Lets go of the buttons a connection left pressed (a drag cut short).
+async fn release_held(desktop: &Desktop, held: &mut control::Held) {
+    let buttons = held.take();
+    if buttons.is_empty() {
+        return;
+    }
+    let sink = desktop.input.clone();
+    let released =
+        tokio::task::spawn_blocking(move || control::release(sink.as_ref(), &buttons)).await;
+    if let Ok(Err(error)) | Err(error) = released.map_err(|e| e.to_string()) {
+        eprintln!("remote-coding: could not release a held mouse button: {error}");
+    }
 }
 
 type Sender = SplitSink<WebSocket, Message>;

@@ -202,3 +202,12 @@ body.typing #menu {
   font-size: 16px;
   background: #522;
 }
+
+#drag-mode .drag-icon,
+#drag-mode.on .pan-icon {
+  display: none;
+}
+
+#drag-mode.on .drag-icon {
+  display: block;
+}

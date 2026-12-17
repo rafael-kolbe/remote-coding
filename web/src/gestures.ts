@@ -1,6 +1,8 @@
 // Touches to intentions. One finger: tap = click, long press = right click,
-// drag = pan the view, double tap = zoom fit <-> 100%. Two fingers: pinch =
-// zoom, moving together = scroll on the PC.
+// drag = pan the view (or, in drag mode, a mouse drag on the PC), double
+// tap = zoom fit <-> 100%. Two fingers: pinch = zoom, moving together =
+// scroll on the PC. Drag mode is a switch, not a gesture of its own, so a
+// tap or a long press never turns into a drag by accident.
 //
 // A plain state machine with explicit timestamps and no DOM, so every
 // gesture is unit-tested; main.ts feeds it pointer events and a timer.
@@ -12,6 +14,9 @@ export type Gesture =
   | { kind: "doubleTap"; at: Point }
   | { kind: "longPress"; at: Point }
   | { kind: "pan"; delta: Point }
+  | { kind: "dragStart"; at: Point }
+  | { kind: "dragMove"; at: Point }
+  | { kind: "dragEnd"; at: Point }
   | { kind: "pinch"; center: Point; factor: number }
   | { kind: "scroll"; at: Point; delta: Point }
   | { kind: "settled" };
@@ -38,7 +43,7 @@ type State =
       start: Point;
       last: Point;
       since: number;
-      mode: "press" | "pan" | "held";
+      mode: "press" | "pan" | "drag" | "held";
     }
   | {
       kind: "two";
@@ -61,6 +66,8 @@ function center(a: Point, b: Point): Point {
 export class Gestures {
   private state: State = { kind: "idle" };
   private lastTap: { at: Point; time: number } | null = null;
+  /** Whether one finger drags on the PC instead of panning the view. */
+  dragMode = false;
 
   /** A finger touched down at `at`, `time` ms. */
   down(id: number, at: Point, time: number): Gesture[] {
@@ -71,8 +78,14 @@ export class Gestures {
         return [];
       case "one": {
         if (state.mode !== "press") {
-          // Second finger during a pan: becomes a pinch/scroll from here.
-          const settled: Gesture[] = state.mode === "pan" ? [{ kind: "settled" }] : [];
+          // Second finger during a pan or drag: the drag ends where it is,
+          // and a pinch/scroll goes on from here.
+          const settled: Gesture[] =
+            state.mode === "pan"
+              ? [{ kind: "settled" }]
+              : state.mode === "drag"
+                ? [{ kind: "dragEnd", at: state.last }]
+                : [];
           this.startTwo({ id: state.id, at: state.last }, { id, at });
           return settled;
         }
@@ -103,7 +116,21 @@ export class Gestures {
     const state = this.state;
     if (state.kind === "one" && state.id === id) {
       if (state.mode === "press" && distance(at, state.start) > TAP_SLOP) {
+        if (this.dragMode) {
+          // The button goes down where the finger first touched, so the
+          // drag grabs what was under it rather than what is 10 px away.
+          state.mode = "drag";
+          state.last = at;
+          return [
+            { kind: "dragStart", at: state.start },
+            { kind: "dragMove", at },
+          ];
+        }
         state.mode = "pan";
+      }
+      if (state.mode === "drag") {
+        state.last = at;
+        return [{ kind: "dragMove", at }];
       }
       if (state.mode !== "pan") {
         return [];
@@ -157,6 +184,9 @@ export class Gestures {
         if (state.mode === "pan") {
           return [{ kind: "settled" }];
         }
+        if (state.mode === "drag") {
+          return [{ kind: "dragEnd", at }];
+        }
         if (state.mode === "held") {
           return [];
         }
@@ -185,9 +215,10 @@ export class Gestures {
   /** The browser took the touch away (a system gesture): forget it. */
   cancel(id: number): Gesture[] {
     if (this.state.kind === "one" && this.state.id === id) {
-      const panning = this.state.mode === "pan";
+      const { mode, last } = this.state;
       this.state = { kind: "idle" };
-      return panning ? [{ kind: "settled" }] : [];
+      // A drag still ends: the button must not stay down on the PC.
+      return mode === "pan" ? [{ kind: "settled" }] : mode === "drag" ? [{ kind: "dragEnd", at: last }] : [];
     }
     return this.up(id, { x: 0, y: 0 }, Number.NEGATIVE_INFINITY).filter((g) => g.kind === "settled");
   }
