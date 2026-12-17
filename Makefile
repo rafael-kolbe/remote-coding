@@ -10,7 +10,7 @@ SHELL := /bin/bash
 # shell that has not loaded ~/.cargo/env.
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: help setup up down mcp-register check check-rust check-scripts check-skipped-tests test-x11 fmt docs stale-comments
+.PHONY: help setup up down mcp-register web check check-rust check-web check-scripts check-skipped-tests test-x11 fmt docs stale-comments
 
 help:
 	@echo "  make setup           once per clone: use the git hooks in .githooks/"
@@ -18,6 +18,7 @@ help:
 	@echo "  make down            stop it: the desktop tools go away"
 	@echo "  make mcp-register    once: tell Claude Code (user scope) to reach the tools in the container"
 	@echo "  make check           everything that must pass before a change is done"
+	@echo "  make web             build the PWA into web/dist (the container builds its own)"
 	@echo "  make test-x11        read-only tests against the real X desktop in \$$DISPLAY"
 	@echo "  make fmt             format the Rust code"
 	@echo "  make docs            build and open the code documentation"
@@ -50,7 +51,7 @@ mcp-register:
 
 # The stale-comment list is a warning, never a failure: many code changes keep
 # their comment true. It is printed last so it is not lost in the output.
-check: check-rust check-scripts check-skipped-tests
+check: check-rust check-web check-scripts check-skipped-tests
 	@./scripts/stale-comments.py
 	@echo ""
 	@echo "make check: all green."
@@ -68,6 +69,19 @@ check-rust:
 # keymap; no input), so it is safe to run while working.
 test-x11:
 	cargo test -p desktop --features x11-tests --locked live_tests
+
+# After check-rust on purpose: its tests regenerate web/src/protocol from the
+# Rust types, so a changed message fails the type check here.
+check-web: web/node_modules
+	cd web && npm run typecheck && npm test --silent && npm run build
+
+# The PWA, for running `remote-coding serve` outside the container.
+web: web/node_modules
+	cd web && npm run build
+
+web/node_modules: web/package-lock.json
+	cd web && npm ci --no-audit --no-fund
+	@touch web/node_modules
 
 check-scripts:
 	python3 -m unittest discover -s scripts/tests -q

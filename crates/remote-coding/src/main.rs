@@ -7,8 +7,9 @@
 //! subcommand on purpose: it must never be reachable over the network.
 
 mod mcp;
+mod serve;
 
-use std::process::ExitCode;
+use std::{net::SocketAddr, path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -34,6 +35,21 @@ enum Command {
         #[arg(long, value_enum, env = "REMOTE_CODING_LAUNCHER", default_value_t)]
         launcher: Launcher,
     },
+    /// The screen daemon: serves the PWA and streams the screen to it, with
+    /// direct control. No authentication yet: keep it on loopback.
+    Serve {
+        /// Address to listen on. In the container it is 0.0.0.0, and Docker
+        /// publishes the port on the host's loopback only.
+        #[arg(long, env = "REMOTE_CODING_LISTEN", default_value = "127.0.0.1:8084")]
+        listen: SocketAddr,
+        /// The built PWA (`web/dist`).
+        #[arg(long, env = "REMOTE_CODING_WEB_DIR", default_value = "web/dist")]
+        web_dir: PathBuf,
+        /// Another host name requests may be addressed to, besides
+        /// localhost (the public name, from phase 4). Repeatable.
+        #[arg(long = "allow-host")]
+        allow_hosts: Vec<String>,
+    },
 }
 
 /// `--launcher` values, mapped onto [`desktop::SystemLauncher`].
@@ -58,6 +74,11 @@ impl From<Launcher> for desktop::SystemLauncher {
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Mcp { launcher } => mcp::run(launcher.into()),
+        Command::Serve {
+            listen,
+            web_dir,
+            allow_hosts,
+        } => serve::start(listen, web_dir, &allow_hosts),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

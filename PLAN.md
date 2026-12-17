@@ -191,9 +191,17 @@ Cada fase termina com tudo testado, documentado e `make check` verde.
   `max_width`/`max_height`. `open_app` acha o app pelo nome do menu, nome
   traduzido, id do `.desktop` ou parte única de um deles.
 
-### Fase 2 — Tela ao vivo (localhost)
+### Fase 2 — Tela ao vivo (localhost) — feita, falta testar no celular
 - `remote-coding serve` + PWA: tela em JPEG, zoom/pan, controle direto.
-- Só `127.0.0.1`; testado no PC e no celular via `adb reverse`.
+- Só `127.0.0.1`; testado no PC (Chrome headless, só visualização).
+  **Falta:** celular via `adb reverse tcp:8084 tcp:8084` e abrir
+  `http://localhost:8084`, com toque, pinça, teclado e instalação da PWA.
+- O daemon é o processo principal do container (`make up`); porta publicada só
+  em `127.0.0.1:8084`.
+- Gestos: toque = clique; toque longo = botão direito; arrastar = mover a
+  vista; pinça = zoom; dois dedos juntos = scroll no PC; duplo toque = zoom
+  tela inteira ↔ 100%. Clique duplo no PC: botão "2×" da barra (o próximo
+  toque vira clique duplo). Barra: teclado, 2×, Esc, Super, tela inteira.
 
 ### Fase 3 — Autenticação e segurança
 - Pareamento por QR, TOTP, tokens de dispositivo, revogação com desconexão,
@@ -228,6 +236,10 @@ iguais: nada das fases 1–4 se perde.
 | PWA em vez de app nativo | Sem Play Store nem build Android; o Chrome já dá zoom e instalação. |
 | MCP por stdio, dentro do container, alcançado por `docker exec` | O container ligado é a decisão de permitir controle remoto; desligado, nenhuma sessão tem mouse e teclado do PC, e o RC comum segue normal. `docker exec` em vez de HTTP: nenhuma porta aberta, nenhuma autenticação a mais. |
 | Apps abertos pelo `systemd-run --user` do host | De dentro do container, `xdg-open`/`gtk-launch` abririam os apps no container. Pelo barramento da sessão, o systemd do usuário roda no host, com o `DISPLAY` da sessão. `--wait` devolve o status; `KillMode=process` não mata o app quando o helper sai. |
+| PWA trabalha em pixels da tela; o daemon anuncia a geometria (`view`) | O celular converte o toque em coordenada da tela e manda; frame e toque nunca discordam do tamanho da imagem, mesmo quando o tamanho do frame muda no meio do zoom. O daemon confere se o ponto está na tela atual. |
+| Daemon recusa `Host` e `Origin` que não sejam dele | Sem autenticação até a fase 3, qualquer página aberta no navegador do PC poderia abrir o WebSocket (CSWSH), ou um domínio apontando para 127.0.0.1 (DNS rebinding). Mais CSP e `X-Frame-Options: DENY`, contra a página ser emoldurada e ter os toques desviados. |
+| Frame do tamanho que o zoom mostra, da tela inteira | O celular pede o tamanho em pixels do aparelho; com zoom, frames maiores (até o tamanho real da tela). Sem recorte por enquanto: mais simples, e a tela de 1080p cabe. Recorte fica para a fase 5 se a banda pelo túnel pedir. |
+| Teclado do celular pela diferença do texto de um campo escondido | Teclados de celular (GBoard) mandam texto composto e autocorreção, não teclas; comparar o antes e o depois do campo vira BackSpaces + texto, e funciona com qualquer teclado. |
 | Container sem AppArmor (`apparmor=unconfined`) | O perfil padrão do Docker nega toda mensagem D-Bus, e o `systemd-run` precisa dela. Confinar não protege nada: o container já tem o X e o barramento da sessão de propósito. Aprovado pelo usuário. |
 | Tela por WebSocket, não WebRTC | O túnel não passa UDP; funciona igual dentro e fora de casa. |
 | Access + JWT validado + pareamento + TOTP | Defesa em camadas: ver e controlar o desktop é tão sensível quanto o Claude. |

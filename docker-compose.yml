@@ -1,10 +1,12 @@
 # remote-coding: the on/off switch of the phone's access to this PC.
 #
-# While this container runs, Claude Code sessions on the host (the ones from
-# the phone through Remote Control included) have the desktop MCP tools: they
-# start `remote-coding mcp` inside it with `docker exec`. Stopped, the exec
-# fails and sessions simply have no desktop tools; Remote Control itself keeps
-# working without them.
+# While this container runs:
+# - Claude Code sessions on the host (the ones from the phone through Remote
+#   Control included) have the desktop MCP tools: they start
+#   `remote-coding mcp` inside it with `docker exec`;
+# - the screen daemon serves the phone's PWA on http://localhost:8084.
+# Stopped, neither exists: sessions simply have no desktop tools, and Remote
+# Control itself keeps working without them.
 #
 # Start it ONLY through the Makefile (`make up`): it fills in the host paths
 # below (display, X authority, session bus), which change between logins.
@@ -20,23 +22,24 @@ services:
     # The host user: the X server and the session bus only accept their
     # owner, and files the tools touch keep the right owner.
     user: "${HOST_UID:?run through make up}:${HOST_GID:?run through make up}"
-    # The MCP server talks over docker exec's stdio, the desktop over unix
-    # sockets: no network at all. Phase 2 (the screen daemon) changes this.
-    network_mode: none
+    # The screen daemon for the phone. Published on the host's loopback
+    # only: no authentication until phase 3, so nothing beyond this PC may
+    # reach it. (Inside the container it must listen on 0.0.0.0 for Docker to
+    # forward to it.)
+    ports:
+      - "127.0.0.1:8084:8084"
     # Docker's default AppArmor profile denies every D-Bus message, and the
     # launcher needs the session bus. Confinement buys nothing here anyway:
     # the container holds the X server and the session bus on purpose, which
     # is full control of the desktop session.
     security_opt:
       - apparmor=unconfined
-    # Phase 2 runs `remote-coding serve` here; until then the container only
-    # has to stay up for `docker exec`.
-    command: ["sleep", "infinity"]
     environment:
       DISPLAY: "${DISPLAY:?no DISPLAY: run from the desktop session}"
       XAUTHORITY: /run/host/xauth/${XAUTH_FILE:?run through make up}
       DBUS_SESSION_BUS_ADDRESS: unix:path=/run/host/bus
       REMOTE_CODING_LAUNCHER: host-session
+      REMOTE_CODING_LISTEN: 0.0.0.0:8084
       HOME: /tmp
       # Where `open_app` finds the host's applications, in the host's order
       # of precedence ($XDG_DATA_HOME, then $XDG_DATA_DIRS).

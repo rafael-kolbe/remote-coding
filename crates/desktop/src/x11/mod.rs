@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use x11rb::{
     connection::{Connection as _, RequestConnection as _},
-    image::{Image, PixelLayout},
+    image::{BitsPerPixel, ColorComponent, Image, ImageOrder, PixelLayout},
     protocol::{
         randr::ConnectionExt as _,
         xproto::{ConnectionExt as _, Screen, Visualtype, Window},
@@ -194,16 +194,104 @@ impl ScreenSource for X11Desktop {
             height,
         )?;
         let layout = PixelLayout::from_visual_type(self.root_visual)?;
-        let mut rgb = Vec::with_capacity(usize::from(width) * usize::from(height) * 3);
-        for y in 0..height {
-            for x in 0..width {
-                // Components come widened to 16 bits; the top byte is the
-                // 8-bit value.
-                let (red, green, blue) = layout.decode(image.get_pixel(x, y));
-                rgb.extend([red, green, blue].map(|c| c.to_be_bytes()[0]));
+        Frame::from_rgb(area.size, to_rgb(&image, layout))
+    }
+}
+
+/// The pixels of `image` as 8-bit RGB, row by row.
+fn to_rgb(image: &Image<'_>, layout: PixelLayout) -> Vec<u8> {
+    let (width, height) = (image.width(), image.height());
+    let mut rgb = Vec::with_capacity(usize::from(width) * usize::from(height) * 3);
+    if is_bgrx(image, layout) && height > 0 {
+        // The usual true-colour screen: 4 bytes per pixel, blue first. Read
+        // the bytes directly; the generic path below costs a function call
+        // and a shift per component, too slow to stream a 4K screen.
+        let stride = image.data().len() / usize::from(height);
+        for row in image.data().chunks_exact(stride) {
+            for &[blue, green, red, _] in row.as_chunks::<4>().0.iter().take(usize::from(width)) {
+                rgb.extend([red, green, blue]);
             }
         }
-        Frame::from_rgb(area.size, rgb)
+        return rgb;
+    }
+    for y in 0..height {
+        for x in 0..width {
+            // Components come widened to 16 bits; the top byte is the 8-bit
+            // value.
+            let (red, green, blue) = layout.decode(image.get_pixel(x, y));
+            rgb.extend([red, green, blue].map(|c| c.to_be_bytes()[0]));
+        }
+    }
+    rgb
+}
+
+/// Whether `image` stores each pixel as 32 bits, least significant byte
+/// first, with 8-bit components at bits 16 (red), 8 (green) and 0 (blue).
+fn is_bgrx(image: &Image<'_>, layout: PixelLayout) -> bool {
+    let bgrx = (
+        ColorComponent::new(8, 16),
+        ColorComponent::new(8, 8),
+        ColorComponent::new(8, 0),
+    );
+    let (Ok(red), Ok(green), Ok(blue)) = bgrx else {
+        return false;
+    };
+    image.bits_per_pixel() == BitsPerPixel::B32
+        && image.byte_order() == ImageOrder::LsbFirst
+        && layout == PixelLayout::new(red, green, blue)
+}
+
+#[cfg(test)]
+mod tests {
+    use x11rb::image::ScanlinePad;
+
+    use super::*;
+
+    /// A 32-bit image with a pattern, in the given byte order.
+    fn image(order: ImageOrder, layout: PixelLayout) -> Image<'static> {
+        let mut image = Image::allocate(7, 3, ScanlinePad::Pad32, 24, BitsPerPixel::B32, order);
+        for y in 0..3 {
+            for x in 0..7 {
+                let colour = (x * 30 * 257, y * 80 * 257, 0x4242);
+                image.put_pixel(x, y, layout.encode(colour));
+            }
+        }
+        image
+    }
+
+    fn bgrx() -> PixelLayout {
+        PixelLayout::new(
+            ColorComponent::new(8, 16).unwrap(),
+            ColorComponent::new(8, 8).unwrap(),
+            ColorComponent::new(8, 0).unwrap(),
+        )
+    }
+
+    #[test]
+    fn the_fast_path_reads_what_the_generic_path_reads() {
+        let fast = image(ImageOrder::LsbFirst, bgrx());
+        assert!(is_bgrx(&fast, bgrx()));
+        let slow = image(ImageOrder::MsbFirst, bgrx());
+        assert!(!is_bgrx(&slow, bgrx()));
+        let rgb = to_rgb(&fast, bgrx());
+        assert_eq!(rgb, to_rgb(&slow, bgrx()));
+        assert_eq!(rgb.len(), 7 * 3 * 3);
+        // Pixel (2, 1): red 60, green 80, blue 0x42.
+        let at = (7 + 2) * 3;
+        assert_eq!(rgb[at..at + 3], [60, 80, 0x42]);
+    }
+
+    #[test]
+    fn other_layouts_take_the_generic_path() {
+        let rgbx = PixelLayout::new(
+            ColorComponent::new(8, 0).unwrap(),
+            ColorComponent::new(8, 8).unwrap(),
+            ColorComponent::new(8, 16).unwrap(),
+        );
+        let image = image(ImageOrder::LsbFirst, rgbx);
+        assert!(!is_bgrx(&image, rgbx));
+        let rgb = to_rgb(&image, rgbx);
+        assert_eq!(rgb[..3], [0, 0, 0x42]);
     }
 }
 

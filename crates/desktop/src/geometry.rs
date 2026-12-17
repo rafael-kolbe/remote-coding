@@ -82,6 +82,16 @@ impl Size {
         Ok(Self { width, height })
     }
 
+    /// A size with each side raised to at least one pixel, for sizes that
+    /// come from arithmetic or from outside and need no error.
+    #[must_use]
+    pub fn at_least_one(width: u32, height: u32) -> Self {
+        Self {
+            width: width.max(1),
+            height: height.max(1),
+        }
+    }
+
     /// Width in pixels (at least 1).
     #[must_use]
     pub const fn width(self) -> u32 {
@@ -301,6 +311,7 @@ mod tests {
         assert!(Size::new(0, 10).is_err());
         assert!(Size::new(10, 0).is_err());
         assert_eq!(size(3, 4).area(), 12);
+        assert_eq!(Size::at_least_one(0, 5), size(1, 5));
     }
 
     #[test]

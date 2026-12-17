@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <!-- The page handles zoom itself (canvas pinch), so the browser must not. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#000000" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <title>remote-coding</title>
+  </head>
+  <body>
+    <canvas id="screen"></canvas>
+    <!-- Receives the phone keyboard's text; never visible. -->
+    <textarea id="keys" autocapitalize="off" autocomplete="off" spellcheck="false" aria-label="Teclado"></textarea>
+    <div id="status" role="status">conectando…</div>
+    <div id="toast" role="alert" hidden></div>
+    <nav id="toolbar">
+      <button id="kbd" type="button" title="Teclado">⌨</button>
+      <button id="dbl" type="button" title="Próximo toque é clique duplo">2×</button>
+      <button id="esc" type="button" title="Esc">Esc</button>
+      <button id="super" type="button" title="Tecla Super">❖</button>
+      <button id="fit" type="button" title="Tela inteira">⤢</button>
+    </nav>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

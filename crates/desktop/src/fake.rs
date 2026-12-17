@@ -42,6 +42,8 @@ struct State {
     /// Moves still allowed before every move fails; `None` for no limit.
     moves_left: Option<usize>,
     rejected_keysym: Option<Keysym>,
+    /// Bumped by [`FakeDesktop::change_screen`]; mixed into the pixels.
+    generation: u8,
 }
 
 impl FakeDesktop {
@@ -73,6 +75,14 @@ impl FakeDesktop {
         let low = |c: i32| u8::try_from(c.rem_euclid(256)).unwrap_or(0);
         let blue = u8::try_from(tile(point.x) + 16 * tile(point.y)).unwrap_or(0);
         [low(point.x), low(point.y), blue]
+    }
+
+    /// Changes every pixel of the screen, as if something moved on it, so
+    /// the next capture differs from the last. Captures after a change no
+    /// longer match [`FakeDesktop::pixel_at`] in blue.
+    pub fn change_screen(&self) {
+        let mut state = self.lock();
+        state.generation = state.generation.wrapping_add(1);
     }
 
     /// Adds a window to the list.
@@ -152,10 +162,13 @@ impl ScreenSource for FakeDesktop {
             return Err(Error::invalid(format!("{area} is not inside the screen")));
         }
         let (x0, y0) = (area.origin.x, area.origin.y);
+        let generation = self.lock().generation;
         Ok(Frame::from_fn(area.size, |x, y| {
             let dx = i32::try_from(x).unwrap_or(i32::MAX);
             let dy = i32::try_from(y).unwrap_or(i32::MAX);
-            Self::pixel_at(Point::new(x0.saturating_add(dx), y0.saturating_add(dy)))
+            let [red, green, blue] =
+                Self::pixel_at(Point::new(x0.saturating_add(dx), y0.saturating_add(dy)));
+            [red, green, blue ^ generation]
         }))
     }
 }
@@ -252,6 +265,16 @@ mod tests {
             FakeDesktop::pixel_at(Point::new(300, 700)),
             FakeDesktop::pixel_at(Point::new(44, 188)),
         );
+    }
+
+    #[test]
+    fn changing_the_screen_changes_the_capture() {
+        let desktop = FakeDesktop::new(Rect::new(Point::new(0, 0), Size::new(20, 20).unwrap()));
+        let area = desktop.bounds().unwrap();
+        let before = desktop.capture(area).unwrap();
+        assert_eq!(desktop.capture(area).unwrap(), before);
+        desktop.change_screen();
+        assert_ne!(desktop.capture(area).unwrap(), before);
     }
 
     #[test]

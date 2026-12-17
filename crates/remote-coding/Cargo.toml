@@ -8,23 +8,28 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+axum = { version = "0.8", features = ["ws"] }
 base64 = "0.23"
 clap = { version = "4.6", features = ["derive", "env"] }
 desktop = { path = "../desktop" }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+protocol = { path = "../protocol" }
 # Without the default `chrono` feature (RUSTSEC-2026-0543, see rmcp's README);
 # nothing here needs timestamps on resources.
 rmcp = { version = "3.15", default-features = false, features = ["macros", "server", "transport-io"] }
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive"] }
-tokio = { version = "1.54", features = ["macros", "rt"] }
+serde_json = "1.0"
+tokio = { version = "1.54", features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tower-http = { version = "0.7", features = ["fs"] }
 
 [dev-dependencies]
 desktop = { path = "../desktop", features = ["fake"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 rmcp = { version = "3.15", default-features = false, features = ["client"] }
-serde_json = "1.0"
 tempfile = "3.27"
 tokio = { version = "1.54", features = ["io-util"] }
+tokio-tungstenite = "0.30"
 
 [lints]
 workspace = true

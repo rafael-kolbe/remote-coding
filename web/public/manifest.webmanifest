@@ -1,0 +1,14 @@
+{
+  "name": "remote-coding",
+  "short_name": "PC",
+  "description": "A tela do PC no celular",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

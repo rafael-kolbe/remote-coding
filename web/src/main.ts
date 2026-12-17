@@ -1,0 +1,307 @@
+// The page: wires the canvas, the pointer events, the keyboard and the
+// toolbar to the pure modules (viewport, gestures, input) and the
+// connection. Logic worth testing lives in those modules, not here.
+
+import "./style.css";
+import { Connection, type Status } from "./connection";
+import { type Gesture, Gestures } from "./gestures";
+import { ScrollAccumulator, keyCombination, textMessages } from "./input";
+import type { ClientMessage } from "./protocol/ClientMessage";
+import {
+  type Canvas,
+  type View,
+  type Viewport,
+  clamp,
+  fitted,
+  frameRect,
+  pan,
+  screenPixel,
+  toggleZoom,
+  wantedFrameSize,
+  zoomAt,
+} from "./viewport";
+
+/** JPEG quality asked of the daemon: sharp text, a fraction of PNG's size. */
+const QUALITY = 70;
+/** Wait after the last zoom change before asking for a new frame size. */
+const CONFIGURE_DELAY_MS = 250;
+/** How often to check for a long press while a finger is down. */
+const TICK_MS = 50;
+
+function element<T extends HTMLElement>(id: string, type: new () => T): T {
+  const found = document.getElementById(id);
+  if (!(found instanceof type)) {
+    throw new Error(`#${id} is missing from index.html`);
+  }
+  return found;
+}
+
+const canvas = element("screen", HTMLCanvasElement);
+const keys = element("keys", HTMLTextAreaElement);
+const status = element("status", HTMLDivElement);
+const toast = element("toast", HTMLDivElement);
+const doubleButton = element("dbl", HTMLButtonElement);
+const context = canvas.getContext("2d");
+if (context === null) {
+  throw new Error("no 2D canvas");
+}
+
+let view: View | null = null;
+let viewport: Viewport | null = null;
+let frame: ImageBitmap | null = null;
+let frameSequence = 0;
+let shownSequence = 0;
+let nextTapDouble = false;
+let lastConfigure = { width: 0, height: 0 };
+let configureTimer: ReturnType<typeof setTimeout> | null = null;
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+const gestures = new Gestures();
+const scroll = new ScrollAccumulator();
+
+function canvasInfo(): Canvas {
+  return { width: canvas.clientWidth, height: canvas.clientHeight, pixelRatio: window.devicePixelRatio || 1 };
+}
+
+function draw(): void {
+  if (context === null) return;
+  const info = canvasInfo();
+  context.setTransform(1, 0, 0, 1, 0, 0);
+  context.fillStyle = "#000";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  if (view === null || viewport === null || frame === null) return;
+  context.setTransform(info.pixelRatio, 0, 0, info.pixelRatio, 0, 0);
+  context.imageSmoothingQuality = "high";
+  const rect = frameRect(viewport, view);
+  context.drawImage(frame, rect.x, rect.y, rect.width, rect.height);
+}
+
+function send(message: ClientMessage): void {
+  connection.send(message);
+}
+
+/** Asks for frames as sharp as the current zoom shows, if that changed enough. */
+function configure(force = false): void {
+  if (view === null || viewport === null) return;
+  const wanted = wantedFrameSize(viewport, view, canvasInfo());
+  const change = Math.abs(wanted.width - lastConfigure.width) / Math.max(1, lastConfigure.width);
+  if (!force && change < 0.1) return;
+  if (sendConfigure(wanted)) {
+    lastConfigure = wanted;
+  }
+}
+
+function sendConfigure(size: { width: number; height: number }): boolean {
+  return connection.send({ type: "configure", max_width: size.width, max_height: size.height, quality: QUALITY });
+}
+
+function configureSoon(): void {
+  if (configureTimer !== null) clearTimeout(configureTimer);
+  configureTimer = setTimeout(() => configure(), CONFIGURE_DELAY_MS);
+}
+
+function resize(): void {
+  const info = canvasInfo();
+  canvas.width = Math.round(info.width * info.pixelRatio);
+  canvas.height = Math.round(info.height * info.pixelRatio);
+  if (view !== null) {
+    viewport = viewport === null ? fitted(view, info) : clamp(viewport, view, info);
+  }
+  draw();
+  configureSoon();
+}
+
+function showError(message: string): void {
+  toast.textContent = message;
+  toast.hidden = false;
+  if (toastTimer !== null) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toast.hidden = true;
+  }, 3000);
+}
+
+function setStatus(value: Status): void {
+  status.className = value;
+  status.textContent = value === "open" ? "" : value === "connecting" ? "conectando…" : "desconectado";
+  if (value === "open") {
+    // A new connection starts with the daemon's default size: ask again.
+    lastConfigure = { width: 0, height: 0 };
+    configure(true);
+  }
+}
+
+const connection = new Connection(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`, {
+  status: setStatus,
+  message(message) {
+    if (message.type === "error") {
+      showError(message.message);
+      return;
+    }
+    const screenChanged =
+      view === null || view.screen_width !== message.screen_width || view.screen_height !== message.screen_height;
+    view = message;
+    const info = canvasInfo();
+    viewport = screenChanged || viewport === null ? fitted(view, info) : clamp(viewport, view, info);
+    configureSoon();
+  },
+  frame(jpeg) {
+    // Decoding is asynchronous: a slow decode must not draw over a newer one.
+    const sequence = ++frameSequence;
+    void createImageBitmap(jpeg).then((bitmap) => {
+      if (sequence < shownSequence) {
+        bitmap.close();
+        return;
+      }
+      shownSequence = sequence;
+      frame?.close();
+      frame = bitmap;
+      draw();
+    });
+  },
+});
+
+function pointAt(event: MouseEvent): { x: number; y: number } {
+  const bounds = canvas.getBoundingClientRect();
+  return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+}
+
+function act(gesture: Gesture): void {
+  if (view === null || viewport === null) return;
+  const info = canvasInfo();
+  switch (gesture.kind) {
+    case "tap": {
+      const target = screenPixel(viewport, view, gesture.at);
+      if (target === null) return;
+      send({ type: "click", ...target, button: "left", count: nextTapDouble ? 2 : 1 });
+      nextTapDouble = false;
+      doubleButton.classList.remove("on");
+      return;
+    }
+    case "longPress": {
+      const target = screenPixel(viewport, view, gesture.at);
+      if (target === null) return;
+      navigator.vibrate?.(30);
+      send({ type: "click", ...target, button: "right", count: 1 });
+      return;
+    }
+    case "doubleTap":
+      viewport = toggleZoom(viewport, view, info, gesture.at);
+      draw();
+      configureSoon();
+      return;
+    case "pan":
+      viewport = pan(viewport, view, info, gesture.delta);
+      draw();
+      return;
+    case "pinch":
+      viewport = zoomAt(viewport, view, info, gesture.center, gesture.factor);
+      draw();
+      return;
+    case "scroll": {
+      const target = screenPixel(viewport, view, gesture.at);
+      for (const notch of scroll.add(gesture.delta)) {
+        if (target !== null) send({ type: "scroll", ...target, direction: notch.direction, amount: notch.amount });
+      }
+      return;
+    }
+    case "settled":
+      scroll.reset();
+      configureSoon();
+      return;
+  }
+}
+
+let ticker: ReturnType<typeof setInterval> | null = null;
+/** Pointers currently down; the long-press ticker runs only while any is. */
+const down = new Set<number>();
+
+function run(found: Gesture[]): void {
+  for (const gesture of found) act(gesture);
+}
+
+canvas.addEventListener("pointerdown", (event) => {
+  canvas.setPointerCapture(event.pointerId);
+  down.add(event.pointerId);
+  run(gestures.down(event.pointerId, pointAt(event), event.timeStamp));
+  ticker ??= setInterval(() => run(gestures.tick(performance.now())), TICK_MS);
+});
+canvas.addEventListener("pointermove", (event) => {
+  run(gestures.move(event.pointerId, pointAt(event), event.timeStamp));
+});
+const lifted = (event: PointerEvent, cancelled: boolean): void => {
+  run(cancelled ? gestures.cancel(event.pointerId) : gestures.up(event.pointerId, pointAt(event), event.timeStamp));
+  down.delete(event.pointerId);
+  if (ticker !== null && down.size === 0) {
+    clearInterval(ticker);
+    ticker = null;
+  }
+};
+canvas.addEventListener("pointerup", (event) => lifted(event, false));
+canvas.addEventListener("pointercancel", (event) => lifted(event, true));
+canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+
+// A mouse wheel (the page opened on a computer) scrolls the PC directly.
+canvas.addEventListener(
+  "wheel",
+  (event) => {
+    event.preventDefault();
+    if (view === null || viewport === null) return;
+    const target = screenPixel(viewport, view, pointAt(event));
+    if (target === null || event.deltaY === 0) return;
+    send({ type: "scroll", ...target, direction: event.deltaY > 0 ? "down" : "up", amount: 1 });
+  },
+  { passive: false },
+);
+
+// The phone keyboard writes into the hidden field; what changes is sent.
+let typed = "";
+keys.addEventListener("input", () => {
+  for (const message of textMessages(typed, keys.value)) send(message);
+  typed = keys.value;
+});
+keys.addEventListener("compositionend", () => {
+  // The word is final: start the next one from an empty field, so the
+  // field never grows and a later rewrite cannot reach old text.
+  if (keys.value.endsWith(" ")) {
+    keys.value = "";
+    typed = "";
+  }
+});
+keys.addEventListener("keydown", (event) => {
+  const combination = keyCombination(event);
+  if (combination === null) return;
+  // Backspace with text in the field is a change of the field (handled by
+  // "input"); on an empty field there is no change to see, so send it.
+  if (combination === "BackSpace" && keys.value !== "") return;
+  event.preventDefault();
+  send({ type: "key", keys: combination });
+  if (combination === "Return") {
+    keys.value = "";
+    typed = "";
+  }
+});
+
+element("kbd", HTMLButtonElement).addEventListener("click", () => {
+  keys.value = "";
+  typed = "";
+  keys.focus();
+});
+doubleButton.addEventListener("click", () => {
+  nextTapDouble = !nextTapDouble;
+  doubleButton.classList.toggle("on", nextTapDouble);
+});
+element("esc", HTMLButtonElement).addEventListener("click", () => send({ type: "key", keys: "Escape" }));
+element("super", HTMLButtonElement).addEventListener("click", () => send({ type: "key", keys: "super" }));
+element("fit", HTMLButtonElement).addEventListener("click", () => {
+  if (view === null) return;
+  viewport = fitted(view, canvasInfo());
+  draw();
+  configureSoon();
+});
+
+window.addEventListener("resize", resize);
+resize();
+connection.connect();
+
+if ("serviceWorker" in navigator) {
+  void navigator.serviceWorker.register("/sw.js");
+}
