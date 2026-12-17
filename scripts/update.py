@@ -6,8 +6,10 @@ person when there is one (`make online`).
   tag, then runs the new version's own `update.py restart`, which puts back
   what was on: the units `make online` starts (reinstalled, since they may
   have changed), the screenshot cleanup, the container (with the new
-  version's image) and the phone's watcher. Remote Control is left running:
-  the session that asked for the update may be one of its own.
+  version's image), the phone's watcher and the chat service (started
+  when the rest is on, also the first time, coming from a version without
+  it). Remote Control stays as it was, switched on or not, and is left
+  running: the session that asked for the update may be one of its own.
 - `update.py check [--notify]` (`make online`): asks GitHub for the newest
   tag and says so when it is newer than this clone; nothing changes.
 
@@ -49,6 +51,7 @@ ROOT = setup.ROOT
 CRATE = ROOT / "crates/remote-coding/Cargo.toml"
 BRANCH = "main"
 PHONE_WATCH = "remote-coding-phone.service"
+CHAT = "remote-coding-chat.service"
 REMOTE_CONTROL = "claude-remote-control.service"
 
 UPDATE_TITLE = "Versão nova do remote-coding"
@@ -184,6 +187,10 @@ AFTER_CONTAINER = """O container voltou com a versão nova. As conversas do Clau
 abertas perdem as ferramentas de desktop: numa delas, /mcp reconecta (ou abra
 uma conversa nova). O app do celular recarrega sozinho."""
 
+REMOTE_CONTROL_KEPT = """O app agora tem o chat com o Claude (💬), sem o app do Claude. O Remote
+Control continua ligado como antes; se não for mais usá-lo:
+make remote-control-off."""
+
 REMOTE_CONTROL_CHANGED = """A unidade do Remote Control mudou nesta versão. Ela fica ligada como está
 (pode ser a conversa que pediu a atualização); para usar a nova, quando
 puder: make offline e depois make online."""
@@ -198,12 +205,20 @@ def unit_active(system: System, unit: str) -> bool:
 def restart(system: System) -> int:
     """Reinstalls what was installed and restarts what was running."""
     failed = False
+    online = setup.container_running(system)
+    # Read before anything is reinstalled: whether this comes from a version
+    # without the chat.
+    chat_is_new = not system.exists(setup.CHAT_UNIT)
+    if setup.services_installed(system):
+        failed |= system.interactive("make", "service-install") != 0
     unit = setup.REMOTE_CONTROL_UNIT
     workdir = setup.installed_workdir(system)
     if workdir is not None:
         before = system.read(unit)
-        failed |= system.interactive("make", "service-install", f"WORKDIR={workdir}") != 0
-        if (
+        failed |= system.interactive("make", "remote-control-install", f"WORKDIR={workdir}") != 0
+        if chat_is_new:
+            system.say(REMOTE_CONTROL_KEPT)
+        elif (
             system.exists(unit)
             and system.read(unit) != before
             and unit_active(system, REMOTE_CONTROL)
@@ -211,15 +226,18 @@ def restart(system: System) -> int:
             system.say(REMOTE_CONTROL_CHANGED)
     if setup.cleanup_on(system):
         failed |= system.interactive("make", "cleanup-install") != 0
-    if setup.container_running(system):
+    if online:
         if system.interactive("make", "up") == 0:
             system.say(AFTER_CONTAINER)
         else:
             failed = True
     else:
         system.say(STAYED_OFF)
-    if unit_active(system, PHONE_WATCH):
-        failed |= system.run("systemctl", "--user", "restart", PHONE_WATCH)[0] != 0
+    # Restarted, so they run the new version's scripts; the chat also when
+    # it was not running yet but the rest is on (new in this version).
+    for unit, wanted in ((PHONE_WATCH, False), (CHAT, online and system.exists(setup.CHAT_UNIT))):
+        if wanted or unit_active(system, unit):
+            failed |= system.run("systemctl", "--user", "restart", unit)[0] != 0
     if failed:
         system.say("Algo acima falhou: a mensagem diz o quê. Rodar make update de novo é seguro.")
         return 1

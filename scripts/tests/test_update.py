@@ -139,15 +139,18 @@ class UpdateTest(unittest.TestCase):
 class RestartTest(unittest.TestCase):
     def installed(self, system: Machine) -> None:
         system.files[UNIT] = "WorkingDirectory=/home/me/Projetos\n"
+        system.files[update.setup.CHAT_UNIT] = "ExecStart=chat.py\n"
 
     def test_puts_back_on_what_was_on(self):
         system = Machine()
         self.installed(system)
         self.assertEqual(update.main(["restart"], system), 0)
-        self.assertIn(("make", "service-install", "WORKDIR=/home/me/Projetos"), system.ran)
+        self.assertIn(("make", "service-install"), system.ran)
+        self.assertIn(("make", "remote-control-install", "WORKDIR=/home/me/Projetos"), system.ran)
         self.assertIn(("make", "cleanup-install"), system.ran)
         self.assertIn(("make", "up"), system.ran)
         self.assertIn(("systemctl", "--user", "restart", update.PHONE_WATCH), system.ran)
+        self.assertIn(("systemctl", "--user", "restart", update.CHAT), system.ran)
         self.assertEqual(system.commands("systemctl", "--user", "restart", update.REMOTE_CONTROL), [])
         self.assertIn("/mcp", system.output())
 
@@ -167,13 +170,40 @@ class RestartTest(unittest.TestCase):
 
         def reinstall(*command):
             system.ran.append(command)
-            if command[:2] == ("make", "service-install"):
+            if command[:2] == ("make", "remote-control-install"):
                 system.files[UNIT] += "Restart=always\n"
             return 0
 
         system.interactive = reinstall
         update.main(["restart"], system)
         self.assertIn("make offline e depois make online", system.output())
+
+    def test_from_a_version_without_the_chat_it_is_added_and_remote_control_kept(self):
+        system = Machine()
+        system.files[UNIT] = "WorkingDirectory=/home/me/Projetos\n"
+        # The chat was not running: it did not exist yet.
+        system.responses[("systemctl", "--user", "is-active")] = (3, "inactive\n")
+
+        def reinstall(*command):
+            system.ran.append(command)
+            if command == ("make", "service-install"):
+                system.files[update.setup.CHAT_UNIT] = "ExecStart=chat.py\n"
+            return 0
+
+        system.interactive = reinstall
+        self.assertEqual(update.main(["restart"], system), 0)
+        self.assertIn(("make", "service-install"), system.ran)
+        self.assertIn(("make", "remote-control-install", "WORKDIR=/home/me/Projetos"), system.ran)
+        self.assertIn(("systemctl", "--user", "restart", update.CHAT), system.ran, "the chat starts with the rest")
+        self.assertEqual(system.commands("systemctl", "--user", "restart", update.PHONE_WATCH), [])
+        self.assertIn("make remote-control-off", system.output())
+
+    def test_without_remote_control_none_is_installed(self):
+        system = Machine()
+        system.files[update.setup.CHAT_UNIT] = "ExecStart=chat.py\n"
+        self.assertEqual(update.main(["restart"], system), 0)
+        self.assertIn(("make", "service-install"), system.ran)
+        self.assertFalse([command for command in system.ran if "remote-control-install" in command])
 
     def test_a_failure_says_so(self):
         system = Machine()

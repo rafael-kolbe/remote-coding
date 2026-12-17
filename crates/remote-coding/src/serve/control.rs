@@ -34,6 +34,7 @@ pub(crate) fn apply(
     };
     let result = match message {
         ClientMessage::Configure { .. } => return Err("configure is not input".into()),
+        ClientMessage::Chat { .. } => return Err("chat is not input".into()),
         ClientMessage::Move { x, y } => sink.move_pointer(on_screen(x, y)?),
         ClientMessage::Click {
             x,
@@ -155,7 +156,8 @@ pub(crate) fn describe(message: &ClientMessage) -> Option<serde_json::Value> {
     use serde_json::json;
     Some(match message {
         ClientMessage::Configure { .. } => json!({ "kind": "configure" }),
-        ClientMessage::Move { .. } => return None,
+        // Recorded as "chat" (see chat::describe).
+        ClientMessage::Move { .. } | ClientMessage::Chat { .. } => return None,
         ClientMessage::Press { x, y, button } => {
             json!({ "kind": "press", "x": x, "y": y, "button": button })
         }

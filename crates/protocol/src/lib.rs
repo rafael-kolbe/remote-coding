@@ -99,6 +99,82 @@ pub enum ClientMessage {
         /// At most [`MAX_TEXT_CHARS`] characters.
         text: String,
     },
+    /// Something for the chat with Claude Code on the PC.
+    Chat {
+        /// What to do.
+        command: ChatCommand,
+    },
+}
+
+/// What the phone asks of the chat with Claude Code on the PC (phase 7).
+/// The PC's chat service carries them out; the daemon checks and passes them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "op", rename_all = "snake_case")]
+#[ts(export)]
+pub enum ChatCommand {
+    /// The folders inside `path` (the home folder when `None`), to choose
+    /// where to open the chat. Answered with [`ChatEvent::Dirs`] to this
+    /// phone only.
+    ListDirs {
+        /// An absolute path inside the home folder.
+        path: Option<String>,
+    },
+    /// The conversations held in `cwd`, newest first, to continue one (the
+    /// `/resume` of Claude Code). Answered with [`ChatEvent::Sessions`] to
+    /// this phone only.
+    Sessions {
+        /// An absolute path inside the home folder, not hidden.
+        cwd: String,
+    },
+    /// Starts Claude Code in `cwd`, ending the chat open before, if any.
+    Open {
+        /// An absolute path inside the home folder, not hidden.
+        cwd: String,
+        /// How much Claude may do without asking.
+        mode: ChatMode,
+        /// A session to continue, by id; a new one when `None`.
+        resume: Option<String>,
+    },
+    /// Sends a message to Claude. One sent while Claude answers waits its turn.
+    Send {
+        /// At most [`MAX_TEXT_CHARS`] characters.
+        text: String,
+    },
+    /// Stops the answer under way; the chat goes on.
+    Interrupt,
+    /// Answers a permission request ([`ChatEvent::Permission`]).
+    Answer {
+        /// The request.
+        request_id: String,
+        /// Whether Claude may go ahead.
+        allow: bool,
+    },
+    /// Ends the chat (the session stays on the PC, to be continued later).
+    Close,
+}
+
+/// One conversation kept on the PC, as the list to continue one shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SessionSummary {
+    /// Its id, for [`ChatCommand::Open`]'s `resume`.
+    pub id: String,
+    /// Its title (the one Claude Code gave it, or its first message).
+    pub title: String,
+    /// When it last changed, in seconds since 1970 (UTC).
+    pub updated: u32,
+}
+
+/// How much Claude may do in a chat without asking: Claude Code's
+/// permission modes that make sense from a phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ChatMode {
+    /// Asks before anything that changes the PC.
+    Ask,
+    /// A classifier approves what is safe and asks for the rest.
+    Auto,
 }
 
 /// A mouse button the phone can click or hold down.
@@ -169,6 +245,11 @@ pub enum ServerMessage {
         /// The tool and how it went.
         activity: ClaudeActivity,
     },
+    /// Something that happened in the chat with Claude Code on the PC.
+    Chat {
+        /// What.
+        event: ChatEvent,
+    },
     /// The session is over; the server closes the connection next. The
     /// phone must sign in again (or pair again, if revoked) rather than
     /// reconnect.
@@ -189,6 +270,93 @@ pub struct ClaudeActivity {
     pub detail: Option<String>,
     /// True while the tool runs, false once it ended.
     pub running: bool,
+}
+
+/// What happened in the chat with Claude Code on the PC, from the PC's chat
+/// service. A phone that connects mid-chat gets the current chat's events
+/// again, from its [`ChatEvent::Opened`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum ChatEvent {
+    /// The folders inside `path`, answering [`ChatCommand::ListDirs`].
+    Dirs {
+        /// The folder listed, absolute.
+        path: String,
+        /// Its parent, when it is not the home folder.
+        parent: Option<String>,
+        /// The names of the folders in it, sorted; hidden ones left out.
+        dirs: Vec<String>,
+    },
+    /// The conversations held in `cwd`, answering [`ChatCommand::Sessions`].
+    Sessions {
+        /// The folder.
+        cwd: String,
+        /// Newest first.
+        sessions: Vec<SessionSummary>,
+    },
+    /// A chat started: Claude Code runs in `cwd`.
+    Opened {
+        /// The folder.
+        cwd: String,
+        /// The permission mode.
+        mode: ChatMode,
+    },
+    /// The id of the chat's session, to continue it later.
+    Session {
+        /// The id.
+        session_id: String,
+    },
+    /// A message sent to Claude (from any phone).
+    UserText {
+        /// The message.
+        text: String,
+    },
+    /// More of Claude's answer, as it is written.
+    Text {
+        /// The new text, appended to the answer under way.
+        text: String,
+    },
+    /// Claude used a tool.
+    Tool {
+        /// The tool (`Bash`, `Edit`, `mcp__desktop__click`…).
+        name: String,
+        /// What it was used on, in one line: the command, the file…
+        summary: String,
+    },
+    /// Claude asks before using a tool: answered with
+    /// [`ChatCommand::Answer`], or denied on its own after a while.
+    Permission {
+        /// The request.
+        request_id: String,
+        /// The tool.
+        tool: String,
+        /// What it would do.
+        summary: String,
+    },
+    /// A permission request was answered (by a phone, or by the wait running
+    /// out).
+    Answered {
+        /// The request.
+        request_id: String,
+        /// Whether it was allowed.
+        allowed: bool,
+    },
+    /// Claude's turn ended: it waits for the next message.
+    TurnEnd {
+        /// Why it ended badly (interrupted, an error); `None` when it finished.
+        error: Option<String>,
+    },
+    /// The chat ended.
+    Closed {
+        /// Why, when it was not asked for (Claude Code exited, failed to start).
+        reason: Option<String>,
+    },
+    /// A chat command could not be carried out.
+    Error {
+        /// What went wrong, for the person holding the phone.
+        message: String,
+    },
 }
 
 /// The longest [`ClaudeActivity::tool`] the daemon passes on.
@@ -380,6 +548,52 @@ mod tests {
             activity,
             json!({"type": "activity", "activity": {"tool": "paste", "detail": "120", "running": true}})
         );
+        let text = serde_json::to_value(ServerMessage::Chat {
+            event: ChatEvent::Text { text: "oi".into() },
+        })
+        .unwrap();
+        assert_eq!(
+            text,
+            json!({"type": "chat", "event": {"kind": "text", "text": "oi"}})
+        );
+    }
+
+    #[test]
+    fn chat_commands_are_tagged_by_op() {
+        let open: ClientMessage = serde_json::from_value(json!({
+            "type": "chat",
+            "command": {"op": "open", "cwd": "/home/me/p", "mode": "ask", "resume": null}
+        }))
+        .unwrap();
+        assert_eq!(
+            open,
+            ClientMessage::Chat {
+                command: ChatCommand::Open {
+                    cwd: "/home/me/p".into(),
+                    mode: ChatMode::Ask,
+                    resume: None,
+                }
+            }
+        );
+        let stop: ClientMessage =
+            serde_json::from_value(json!({"type": "chat", "command": {"op": "interrupt"}}))
+                .unwrap();
+        assert_eq!(
+            stop,
+            ClientMessage::Chat {
+                command: ChatCommand::Interrupt
+            }
+        );
+        for bad in [
+            json!({"type": "chat", "command": {"op": "rm_rf"}}),
+            json!({"type": "chat", "command": {"op": "open", "cwd": "/", "mode": "bypass_permissions", "resume": null}}),
+            json!({"type": "chat", "command": {"op": "answer", "request_id": "r"}}),
+        ] {
+            assert!(
+                serde_json::from_value::<ClientMessage>(bad.clone()).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

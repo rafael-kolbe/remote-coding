@@ -39,6 +39,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = Path.home() / ".local/share/remote-coding"
 UNIT_DIR = Path.home() / ".config/systemd/user"
 REMOTE_CONTROL_UNIT = UNIT_DIR / "claude-remote-control.service"
+CHAT_UNIT = UNIT_DIR / "remote-coding-chat.service"
 CONTAINER = "remote-coding"
 
 # `env_file` with `required: false` in docker-compose.yml.
@@ -276,8 +277,8 @@ def check_claude(system: System) -> Check:
             "Claude Code",
             False,
             "não instalado",
-            "Instale o Claude Code e entre na sua conta (https://code.claude.com/docs). "
-            "O Remote Control precisa estar disponível no seu plano.",
+            "Instale o Claude Code e entre na sua conta (https://code.claude.com/docs): "
+            "o chat do app conversa com ele, neste PC.",
         )
     code, out = system.run("claude", "--version")
     return Check("Claude Code", code == 0, out.strip().splitlines()[0] if out.strip() else "")
@@ -438,30 +439,33 @@ CONTAINER_STEP = Step(
 
 
 def installed_workdir(system: System) -> str | None:
+    """Where Remote Control opens sessions, when it is switched on (an
+    install before version 2 always had it)."""
     if not system.exists(REMOTE_CONTROL_UNIT):
         return None
     match = re.search(r"^WorkingDirectory=(.+)$", system.read(REMOTE_CONTROL_UNIT), re.M)
     return None if match is None else match.group(1)
 
 
-def install_services(system: System) -> bool:
-    system.say(
-        "Pelo app do Claude no celular, cada conversa nova abre uma sessão do Claude Code "
-        "neste PC, numa pasta que você escolhe (por exemplo, onde ficam seus projetos)."
-    )
-    while True:
-        folder = os.path.expanduser(system.text("Pasta das sessões", str(Path.home())))
-        if system.exists(Path(folder)):
-            return make(system, "service-install", f"WORKDIR={folder}")
-        system.say(f"  {folder} não existe.")
+def services_installed(system: System) -> bool:
+    """Whether `make service-install` ran here, in this version or before it
+    (when it installed Remote Control instead of the chat)."""
+    return system.exists(CHAT_UNIT) or system.exists(REMOTE_CONTROL_UNIT)
 
+
+CHAT_PRIVACY = """O chat do app (💬) conversa com o Claude Code deste PC, na pasta que você
+escolher no celular, com a sua conta: o que você digita ou fala nele vai para
+a Anthropic, como em qualquer conversa do Claude Code. O microfone usa o
+reconhecimento de voz do Chrome: o áudio passa pelo Google."""
 
 SERVICES_STEP = Step(
     "Serviços do liga/desliga",
-    done=lambda system: installed_workdir(system) is not None,
-    auto=install_services,
-    manual=f"""  Na pasta {ROOT}, com a pasta onde as sessões devem abrir:
-    make service-install WORKDIR=~/Projetos
+    done=lambda system: system.exists(CHAT_UNIT),
+    auto=lambda system: make(system, "service-install"),
+    intro=CHAT_PRIVACY,
+    consent="Instalar os serviços (o chat do app e o vigia do celular) agora?",
+    manual=f"""  Na pasta {ROOT}:
+    make service-install
   Confira com: make service-status""",
 )
 
@@ -730,12 +734,14 @@ ferramentas de desktop do Claude, o app autenticador) segue igual."""
 
 ONLINE = """
 Para usar:
-  make online    liga tudo: a tela, as ferramentas do Claude, o Remote Control
+  make online    liga tudo: a tela, as ferramentas do Claude, o chat do app
                  e o vigia que reconecta o celular sozinho se o Wi-Fi cair.
   make offline   desliga tudo: nada deste PC responde ao celular.
 Nada liga sozinho quando o PC inicia.
 
-No celular: o app do Claude (conversa) e o app remote-coding (a tela)."""
+No celular, o app remote-coding mostra a tela e tem o chat com o Claude (💬).
+Para conversar também pelo app do Claude (Remote Control), opcional:
+  make remote-control-on WORKDIR=~/Projetos"""
 
 DOMAIN = """
 Fora de casa: o caminho local só funciona com o celular no mesmo Wi-Fi do PC

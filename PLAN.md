@@ -349,9 +349,10 @@ quiser (`make online` não o liga mais sozinho).
   "Abrir chat aqui". Qualquer pasta, não só a de projetos.
 - **Aprovações no app:** sem o Remote Control, os pedidos de permissão chegam
   ao serviço (`--permission-prompts host`) e o app mostra um cartão com o que
-  o Claude quer fazer, "Permitir" e "Negar". Modo da sessão escolhível
-  (padrão, aceitar edições, auto). Pedido sem resposta não trava para sempre:
-  vence e é negado.
+  o Claude quer fazer, "Permitir" e "Negar". Modo da sessão escolhível: Ask
+  (pergunta antes de mudar algo) ou Auto (o classificador do Claude Code
+  aprova o que é seguro e pergunta o resto). Pedido sem resposta não trava
+  para sempre: vence e é negado.
 - **Sessões (o `/resume`):** um botão no chat lista as conversas daquela
   pasta (data e começo) para continuar. As do Remote Control também ficam no
   PC como sessões comuns (`~/.claude/projects/<pasta>/<id>.jsonl`), então
@@ -372,7 +373,18 @@ quiser (`make online` não o liga mais sozinho).
   Remote Control para quem quiser.
 - **Etapas:** (1) serviço do chat, pasta, chat de texto ao vivo, aprovações,
   parar; (2) lista de sessões e retomada; (3) microfone; (4) instalador,
-  `make online`/`make update`, documentação, v2.0.0.
+  `make online`/`make update`, documentação, v2.0.0. Tudo feito (v2.0.0): o
+  serviço `scripts/chat.py` (fora do container, socket `chat.sock` na pasta
+  de dados), o lado do daemon (`serve/chat.rs`: confere os comandos, repassa,
+  devolve os eventos a todos os celulares e o chat até ali a quem chega
+  depois), o painel do app (metade de baixo em pé, à esquerda deitado), a
+  lista de conversas (🕘, com as últimas mensagens ao retomar), o microfone
+  (🎤) e as respostas em Markdown. Ficou de fora o envio automático depois
+  de uma pausa na fala: o texto sempre espera o ➤.
+- **Remote Control em quem já tinha:** o `make update` vindo da 1.x mantém o
+  Remote Control ligado (a unidade instalada é o que diz "ligado") e
+  acrescenta o chat, avisando que `make remote-control-off` o desliga.
+  Instalação nova não o instala.
 - **Teste feito (Claude Code 2.1.352):** com `--permission-prompts host
   --permission-prompt-tool stdio`, cada pedido de permissão chega como
   `control_request` `can_use_tool` (ferramenta, entrada, descrição, sugestões
@@ -381,8 +393,11 @@ quiser (`make online` não o liga mais sozinho).
   liberadas (como `ls`) não perguntam. As sessões ficam em
   `~/.claude/projects/<pasta>/<id>.jsonl`, marcadas `sdk-cli`; as do Remote
   Control, no mesmo lugar, marcadas `remote-control`. `--resume <id>` retoma
-  com a memória da conversa. Falta testar: interromper (`control_request`
-  `interrupt`, como no SDK) e retomar uma sessão do Remote Control.
+  com a memória da conversa. Testado depois, com o serviço: interromper
+  (`control_request` `interrupt`) para a resposta e o chat segue; retomar
+  mostra o fim da conversa e o Claude lembra dela. Falta testar: retomar uma
+  sessão do Remote Control (aparece na lista como as outras); evitar retomar
+  uma que o Remote Control ainda tenha aberta.
 
 ## Decisões
 
@@ -393,6 +408,10 @@ quiser (`make online` não o liga mais sozinho).
 | Chat pelo modo de integração (`stream-json`), não digitando num terminal (`tmux`) | Sem o Remote Control, o app mostra as respostas e as aprovações: eventos estruturados em vez de raspar a tela de um terminal. |
 | Voz pelo reconhecimento do Chrome primeiro, Whisper no PC depois se preciso | Grátis, sem chave, bom em português e quase sem código; o Whisper (privado, melhor pontuação) custa modelo e placa de vídeo. |
 | Serviço do chat no PC, fora do container | Só no PC estão as pastas e o `claude` logado; o daemon continua sendo a única porta do celular. |
+| Modos do chat só Ask e Auto | Um seletor pequeno no celular; "aceitar edições" ficava entre os dois sem ganho claro. |
+| O `make update` não desliga o Remote Control de quem já o usa | Tirar sem pedir quebraria o jeito de usar de quem atualiza (e pode ser a sessão que pediu a atualização); o aviso diz como desligar. |
+| Microfone: uma fala por vez, religando após a pausa | O modo contínuo do Chrome no Android repete palavras; uma fala por vez, religada pelo app, não. |
+| Markdown das respostas lido em dados e desenhado só com nós de texto | Nada de uma resposta vira HTML; links só para http(s). |
 | Rust | O compilador pega mais erros; um binário só, sem runtime. |
 | PWA em vez de app nativo | Sem Play Store nem build Android; o Chrome já dá zoom e instalação. |
 | MCP por stdio, dentro do container, alcançado por `docker exec` | O container ligado é a decisão de permitir controle remoto; desligado, nenhuma sessão tem mouse e teclado do PC, e o RC comum segue normal. `docker exec` em vez de HTTP: nenhuma porta aberta, nenhuma autenticação a mais. |

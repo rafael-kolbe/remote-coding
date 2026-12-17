@@ -10,10 +10,10 @@ use desktop::{
     input::Press,
 };
 use futures_util::{SinkExt as _, StreamExt as _};
-use protocol::{ClaudeActivity, EndReason, ServerMessage};
+use protocol::{ChatEvent, ChatMode, ClaudeActivity, EndReason, ServerMessage};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _},
     net::{TcpListener, TcpStream},
 };
 use tokio_tungstenite::{
@@ -37,6 +37,9 @@ struct Daemon {
     port: u16,
     desktop: Arc<FakeDesktop>,
     auth: Arc<Auth>,
+    /// The link to the PC's chat service, until [`Daemon::chat_service`]
+    /// starts it.
+    chat_link: Option<super::chat::Link>,
     /// The PWA directory served; deleted with the daemon.
     web: tempfile::TempDir,
     /// The data directory; deleted with the daemon.
@@ -121,6 +124,7 @@ impl Daemon {
             )
             .unwrap();
         }
+        let (chat, chat_link) = super::chat::ChatHub::new(dir.file(super::chat::SOCKET));
         let auth = Arc::new(Auth::open(dir, true).unwrap());
         let app = router(
             Desktop {
@@ -128,6 +132,7 @@ impl Daemon {
                 input: desktop.clone(),
             },
             Arc::clone(&auth),
+            chat,
             web.path().to_owned(),
             gate,
             other_way,
@@ -139,10 +144,37 @@ impl Daemon {
             port,
             desktop,
             auth,
+            chat_link: Some(chat_link),
             web,
             data,
             secret,
             session: None,
+        }
+    }
+
+    /// A fake PC chat service on the daemon's socket, and the daemon's link
+    /// to it started.
+    async fn chat_service(&mut self) -> FakeChatService {
+        let listener =
+            tokio::net::UnixListener::bind(self.data.path().join(super::chat::SOCKET)).unwrap();
+        self.start_chat_link();
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("the daemon connects to the chat service")
+            .unwrap();
+        let (reader, writer) = stream.into_split();
+        FakeChatService {
+            lines: tokio::io::BufReader::new(reader).lines(),
+            writer,
+            _listener: listener,
+        }
+    }
+
+    /// Starts the link to the chat service (none listening, unless
+    /// [`Daemon::chat_service`] set one up).
+    fn start_chat_link(&mut self) {
+        if let Some(link) = self.chat_link.take() {
+            tokio::spawn(link.run());
         }
     }
 
@@ -325,6 +357,47 @@ async fn next_activity(client: &mut Client) -> ClaudeActivity {
             }
             Some(_) => {}
             None => panic!("no activity message within 5 s"),
+        }
+    }
+}
+
+/// The PC's chat service, as the daemon sees it: lines in, lines out.
+struct FakeChatService {
+    lines: tokio::io::Lines<tokio::io::BufReader<tokio::net::unix::OwnedReadHalf>>,
+    writer: tokio::net::unix::OwnedWriteHalf,
+    _listener: tokio::net::UnixListener,
+}
+
+impl FakeChatService {
+    /// The next command from the daemon.
+    async fn command(&mut self) -> Value {
+        let line = tokio::time::timeout(Duration::from_secs(5), self.lines.next_line())
+            .await
+            .expect("a command within 5 s")
+            .unwrap()
+            .expect("the daemon is still connected");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    /// Sends an event, for one connection or (`to` null) for every phone.
+    async fn event(&mut self, to: Option<u64>, event: Value) {
+        let mut line = json!({ "to": to, "event": event }).to_string();
+        line.push('\n');
+        self.writer.write_all(line.as_bytes()).await.unwrap();
+    }
+}
+
+/// The next chat event, skipping frames and other messages.
+async fn next_chat(client: &mut Client) -> ChatEvent {
+    loop {
+        match next_within(client, Duration::from_secs(5)).await {
+            Some(Message::Text(text)) => {
+                if let ServerMessage::Chat { event } = serde_json::from_str(&text).unwrap() {
+                    return event;
+                }
+            }
+            Some(_) => {}
+            None => panic!("no chat event within 5 s"),
         }
     }
 }
@@ -752,6 +825,161 @@ async fn signing_out_ends_the_stream_and_the_session() {
     assert!(error.contains("401"), "{error}");
 }
 
+fn opened() -> ChatEvent {
+    ChatEvent::Opened {
+        cwd: "/home/me/p".into(),
+        mode: ChatMode::Ask,
+    }
+}
+
+#[tokio::test]
+async fn chat_commands_reach_the_service_and_its_events_every_phone() {
+    let mut daemon = Daemon::start(320, 240).await;
+    let mut service = daemon.chat_service().await;
+    let mut phone = daemon.connect().await;
+    let mut other = daemon.connect().await;
+    send(
+        &mut phone,
+        json!({"type": "chat", "command": {"op": "send", "text": "oi, Claude"}}),
+    )
+    .await;
+    let command = service.command().await;
+    assert_eq!(
+        command["command"],
+        json!({"op": "send", "text": "oi, Claude"})
+    );
+    let from = command["from"].as_u64().unwrap();
+
+    service
+        .event(
+            None,
+            json!({"kind": "opened", "cwd": "/home/me/p", "mode": "ask"}),
+        )
+        .await;
+    service
+        .event(
+            Some(from),
+            json!({"kind": "dirs", "path": "/home/me", "parent": null, "dirs": ["p"]}),
+        )
+        .await;
+    service
+        .event(None, json!({"kind": "text", "text": "Olá"}))
+        .await;
+    assert_eq!(next_chat(&mut phone).await, opened());
+    assert!(matches!(
+        next_chat(&mut phone).await,
+        ChatEvent::Dirs { .. }
+    ));
+    assert_eq!(
+        next_chat(&mut phone).await,
+        ChatEvent::Text {
+            text: "Olá".into()
+        }
+    );
+    assert_eq!(next_chat(&mut other).await, opened());
+    assert_eq!(
+        next_chat(&mut other).await,
+        ChatEvent::Text {
+            text: "Olá".into()
+        },
+        "an answer to one phone goes to that phone only"
+    );
+
+    // A phone that comes now sees the chat so far, its text joined.
+    service
+        .event(None, json!({"kind": "text", "text": "!"}))
+        .await;
+    next_chat(&mut phone).await;
+    let mut late = daemon.connect().await;
+    assert_eq!(next_chat(&mut late).await, opened());
+    assert_eq!(
+        next_chat(&mut late).await,
+        ChatEvent::Text {
+            text: "Olá!".into()
+        }
+    );
+    let log = fs::read_to_string(daemon.data.path().join("audit.jsonl")).unwrap();
+    assert!(
+        log.contains(r#""op":"send""#) && !log.contains("oi, Claude"),
+        "{log}"
+    );
+}
+
+#[tokio::test]
+async fn chat_commands_are_refused_viewing_only_or_malformed() {
+    let mut daemon = Daemon::start(320, 240).await;
+    let mut service = daemon.chat_service().await;
+    let mut phone = daemon.connect().await;
+    assert!(next_control(&mut phone).await);
+    send(
+        &mut phone,
+        json!({"type": "chat", "command": {"op": "send", "text": "   "}}),
+    )
+    .await;
+    let ServerMessage::Error { message } = next_json(&mut phone).await else {
+        panic!("an empty message is refused");
+    };
+    assert!(message.contains("vazia"), "{message}");
+    daemon.auth.set_control(false);
+    assert!(!next_control(&mut phone).await);
+    send(
+        &mut phone,
+        json!({"type": "chat", "command": {"op": "open", "cwd": "/home/me", "mode": "auto", "resume": null}}),
+    )
+    .await;
+    let ServerMessage::Error { message } = next_json(&mut phone).await else {
+        panic!("chat with control off is refused");
+    };
+    assert!(message.contains("switched off"), "{message}");
+    daemon.auth.set_control(true);
+    assert!(next_control(&mut phone).await);
+    send(
+        &mut phone,
+        json!({"type": "chat", "command": {"op": "interrupt"}}),
+    )
+    .await;
+    assert_eq!(
+        service.command().await["command"],
+        json!({"op": "interrupt"}),
+        "only the command allowed reached the service"
+    );
+}
+
+#[tokio::test]
+async fn without_the_service_the_phone_is_told_how_to_start_it() {
+    let mut daemon = Daemon::start(320, 240).await;
+    daemon.start_chat_link();
+    let mut phone = daemon.connect().await;
+    send(
+        &mut phone,
+        json!({"type": "chat", "command": {"op": "list_dirs", "path": null}}),
+    )
+    .await;
+    let ChatEvent::Error { message } = next_chat(&mut phone).await else {
+        panic!("not an error");
+    };
+    assert!(message.contains("make online"), "{message}");
+}
+
+#[tokio::test]
+async fn a_chat_ends_when_the_service_stops() {
+    let mut daemon = Daemon::start(320, 240).await;
+    let mut service = daemon.chat_service().await;
+    let mut phone = daemon.connect().await;
+    service
+        .event(
+            None,
+            json!({"kind": "opened", "cwd": "/home/me/p", "mode": "ask"}),
+        )
+        .await;
+    assert_eq!(next_chat(&mut phone).await, opened());
+    drop(service);
+    let ChatEvent::Closed { reason } = next_chat(&mut phone).await else {
+        panic!("not closed");
+    };
+    assert!(reason.is_some_and(|reason| reason.contains("parou")));
+}
+
 #[tokio::test]
 async fn phones_see_what_claude_does() {
     let daemon = Daemon::start(320, 240).await;
@@ -1047,6 +1275,7 @@ async fn the_local_socket_serves_loopback_names_only_and_offers_the_domain() {
             input: desktop,
         },
         Arc::new(Auth::open(dir.clone(), true).unwrap()),
+        super::chat::ChatHub::new(dir.file(super::chat::SOCKET)).0,
         web.path().to_owned(),
         Gate::open(AllowedHosts::loopback_and(&[])),
         Some(WayIn {

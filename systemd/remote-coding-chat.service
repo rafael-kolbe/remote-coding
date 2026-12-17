@@ -1,0 +1,18 @@
+# The chat service: Claude Code for the chat in the phone's app (phase 7).
+# Runs on the host, where the PC's folders and the signed-in `claude` are,
+# and talks to the screen daemon through a socket in the data directory.
+# See scripts/chat.py.
+#
+# Started and stopped only with `make online` / `make offline`, like the
+# other units: no [Install] section. Installed by `make service-install`,
+# which fills in the paths.
+
+[Unit]
+Description=remote-coding: the chat with Claude Code from the phone
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=@PYTHON@ @SCRIPT@ serve --claude @CLAUDE@
+Restart=on-failure
+RestartSec=10

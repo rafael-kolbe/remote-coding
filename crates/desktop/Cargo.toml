@@ -1,6 +1,6 @@
 [package]
 name = "desktop"
-version = "1.3.0"
+version = "2.0.0"
 description = "Screen capture, input and windows of the local desktop, behind traits with X11 and fake implementations"
 edition.workspace = true
 rust-version.workspace = true

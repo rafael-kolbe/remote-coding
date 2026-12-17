@@ -4,6 +4,7 @@
 
 import "./style.css";
 import { activityText } from "./activity";
+import { setupChat } from "./chat-view";
 import { AuthApi, endMessage, pairCodeFrom, stepMessage, switchLabel } from "./auth";
 import { Connection, isLocal, LOCAL_HELP, statusText, type Status } from "./connection";
 import { type Gesture, Gestures } from "./gestures";
@@ -225,6 +226,10 @@ const connection = new Connection(`${location.protocol === "https:" ? "wss" : "w
     if (message.type === "control") {
       controlAllowed = message.allowed;
       viewOnly.hidden = message.allowed;
+      return;
+    }
+    if (message.type === "chat") {
+      chat.handle(message.event);
       return;
     }
     if (message.type === "activity") {
@@ -467,7 +472,7 @@ fullButton.addEventListener("click", () => {
   }
 });
 document.addEventListener("fullscreenchange", () => {
-  fullButton.classList.toggle("on", document.fullscreenElement !== null);
+  fullButton.textContent = document.fullscreenElement === null ? "Tela cheia" : "Sair da tela cheia";
 });
 
 /** The part of the VirtualKeyboard API used here (Chrome; not in lib.dom). */
@@ -511,6 +516,24 @@ keys.addEventListener("blur", () => setKeyboard(0));
 
 window.addEventListener("resize", resize);
 resize();
+
+// The chat with Claude Code on the PC: acting through it is control, so
+// it goes through `send` (refused while the PC allows only viewing).
+const chat = setupChat({
+  send(command) {
+    if (!controlAllowed) {
+      showError("Controle desligado no PC: só visualização.");
+      return false;
+    }
+    if (!connection.send({ type: "chat", command })) {
+      showError("Sem conexão com o PC.");
+      return false;
+    }
+    return true;
+  },
+  layoutChanged: resize,
+  showError,
+});
 // Signing in. The stream runs only with a session; otherwise a panel says
 // what to do (pair on the PC, set up TOTP, type a code).
 const api = new AuthApi();
