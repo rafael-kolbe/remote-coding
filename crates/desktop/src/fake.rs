@@ -1,5 +1,6 @@
 //! An in-memory desktop for tests: screens of any size, windows that can be
-//! listed, focused and closed, and a record of every input event and launch.
+//! listed, focused and closed, a clipboard, and a record of every input
+//! event and launch.
 //!
 //! The screen's pixels encode their own coordinates (see
 //! [`FakeDesktop::pixel_at`]), so a test can tell from a captured image
@@ -9,8 +10,8 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::{
-    Error, Frame, InputSink, Keysym, LaunchTarget, Launcher, Monitor, MouseButton, Point, Rect,
-    Result, ScreenSource, WindowId, WindowInfo, WindowManager, input::Press,
+    Clipboard, Error, Frame, InputSink, Keysym, LaunchTarget, Launcher, Monitor, MouseButton,
+    Point, Rect, Result, ScreenSource, WindowId, WindowInfo, WindowManager, input::Press,
 };
 
 /// Something that happened to the fake desktop's mouse or keyboard.
@@ -42,6 +43,8 @@ struct State {
     /// Moves still allowed before every move fails; `None` for no limit.
     moves_left: Option<usize>,
     rejected_keysym: Option<Keysym>,
+    clipboard: Option<String>,
+    clipboard_fails: bool,
     /// Bumped by [`FakeDesktop::change_screen`]; mixed into the pixels.
     generation: u8,
 }
@@ -111,6 +114,17 @@ impl FakeDesktop {
     /// Makes pressing `keysym` fail, as a key no layout can produce would.
     pub fn reject_keysym(&self, keysym: Keysym) {
         self.lock().rejected_keysym = Some(keysym);
+    }
+
+    /// What the clipboard holds; `None` until something is put there.
+    #[must_use]
+    pub fn clipboard(&self) -> Option<String> {
+        self.lock().clipboard.clone()
+    }
+
+    /// Makes taking the clipboard fail, as when the X connection broke.
+    pub fn fail_clipboard(&self) {
+        self.lock().clipboard_fails = true;
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -207,6 +221,17 @@ impl InputSink for FakeDesktop {
             )));
         }
         self.lock().events.push(InputEvent::Text(text.to_owned()));
+        Ok(())
+    }
+}
+
+impl Clipboard for FakeDesktop {
+    fn set_text(&self, text: &str) -> Result<()> {
+        let mut state = self.lock();
+        if state.clipboard_fails {
+            return Err(Error::X11("fake clipboard failure".into()));
+        }
+        state.clipboard = Some(text.to_owned());
         Ok(())
     }
 }

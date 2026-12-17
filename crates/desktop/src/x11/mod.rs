@@ -7,6 +7,7 @@
 //! screenshots on demand. The live stream of phase 2 may need shared memory
 //! (MIT-SHM) instead; that waits until a measurement says so.
 
+mod clipboard;
 mod input;
 mod keymap;
 mod windows;
@@ -22,6 +23,8 @@ use x11rb::{
     },
     rust_connection::RustConnection,
 };
+
+pub use clipboard::X11Clipboard;
 
 use crate::{Error, Frame, Monitor, Point, Rect, Result, ScreenSource, Size};
 

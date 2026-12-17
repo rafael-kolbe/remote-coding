@@ -124,6 +124,17 @@ pub(crate) struct TypeParams {
     pub(crate) text: String,
 }
 
+/// Arguments of `paste`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub(crate) struct PasteParams {
+    /// The text, up to 100000 characters, newlines and all, exactly as it
+    /// should appear.
+    pub(crate) text: String,
+    /// The keys that paste in the focused window (default "ctrl+v"). Terminals
+    /// paste with "ctrl+shift+v".
+    pub(crate) keys: Option<String>,
+}
+
 /// Arguments of `key`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct KeyParams {

@@ -1,6 +1,6 @@
 [package]
 name = "protocol"
-version = "1.1.0"
+version = "1.2.0"
 description = "Messages between the screen daemon and the phone's PWA, with their TypeScript types"
 edition.workspace = true
 rust-version.workspace = true

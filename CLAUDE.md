@@ -25,7 +25,8 @@ tunnel route and nginx in `my-server`, the local way through a unix socket,
 checked from outside (version 1.0.0). Phase 5 (for other people:
 `make install`, the guided install; adb as the main way, the domain
 optional; the phone's watcher that reconnects it; the ready-made image)
-done: version 1.1.0, the first public one.
+done: version 1.1.0, the first public one. Version 1.2.0: the `paste` tool
+and `make update`.
 `README.md` is the GitHub front page: what it does, install, switch on.
 
 The hooks in `.claude/settings.json` run only when Claude Code is started in
@@ -40,13 +41,13 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | Concept | Location |
 | --- | --- |
 | The binary and its CLI (subcommands arrive with their phases) | `crates/remote-coding/src/main.rs` |
-| Desktop traits (`ScreenSource`, `InputSink`, `WindowManager`, `Launcher`) and the crate's `Error` | `crates/desktop/src/lib.rs`, `screen.rs`, `input.rs`, `windows.rs`, `launch.rs`, `error.rs` |
+| Desktop traits (`ScreenSource`, `InputSink`, `WindowManager`, `Launcher`, `Clipboard`) and the crate's `Error` | `crates/desktop/src/lib.rs`, `screen.rs`, `input.rs`, `windows.rs`, `launch.rs`, `clipboard.rs`, `error.rs` |
 | Screen vs image coordinates (`Point`, `ImagePoint`, `ScaledView`) | `crates/desktop/src/geometry.rs` |
 | Captured frames: scaling, PNG/JPEG encoding | `crates/desktop/src/frame.rs` |
 | Gestures over `InputSink` (click, drag, scroll, key combination) | `crates/desktop/src/input.rs` |
 | Key names and combinations, keysym of a character | `crates/desktop/src/keys.rs` |
 | Installed applications (`.desktop` entries) and finding one by name | `crates/desktop/src/apps.rs` |
-| X11 implementation (capture, XTest input, EWMH windows, keymap) | `crates/desktop/src/x11/` |
+| X11 implementation (capture, XTest input, EWMH windows, keymap; the clipboard's owner, on its own connection and thread) | `crates/desktop/src/x11/` (`clipboard.rs`) |
 | Fake desktop for tests (feature `fake`) | `crates/desktop/src/fake.rs` |
 | MCP server (desktop tools for Claude Code) and its tests | `crates/remote-coding/src/mcp/` (`mod.rs` tools, `params.rs` arguments, `tests.rs`) |
 | The container (the on/off switch of remote control): image, mounts, host session access | `Dockerfile`, `docker-compose.yml`, `.dockerignore`; `make up` / `make down` |
@@ -77,6 +78,7 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | The on/off switch: the container, `claude remote-control` and the phone's watcher (systemd user units, never enabled at login) | `systemd/claude-remote-control.service`, `systemd/remote-coding-phone.service`; `make online` / `make offline` |
 | Deleting the desktop tools' screenshots Claude Code keeps on disk, older than 24 h (an enabled timer) | `systemd/claude-screenshot-cleanup.service`, `.timer`; `make cleanup-install` |
 | Guided install: checks, consent, steps with a way by hand | `scripts/setup.py` (`make install`), tested in `scripts/tests/test_setup.py` |
+| Updating a clone to the latest release, and telling when one is out | `scripts/update.py` (`make update`; the check in `make online`), tested in `scripts/tests/test_update.py` |
 | Finding the phone through adb (mDNS), `adb reverse`, the watcher | `scripts/phone.py` (`make phone`, the watcher unit), tested in `scripts/tests/test_phone.py` |
 | PWA: the status line and the local way's advice when the link stays down | `web/src/connection.ts` (`statusText`) |
 | The domain's settings (listen address, public URL, Access team and AUD) | `.env` (from `.env.example`; not in git) |
@@ -93,13 +95,14 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | Command | What it does |
 | --- | --- |
 | `make install` | The guided install for a new machine (safe to run again): checks, asks before each change, sets up everything up to the paired phone |
+| `make update` | To the latest release (a `vX.Y.Z` tag) and back on with it: units, cleanup, container, phone's watcher (Remote Control keeps running). Stops, changing nothing, on a clone edited by hand |
 | `make setup` | Once per clone: enables the git hooks in `.githooks/` |
 | `make up [BUILD=1]` / `make down` | Start the container with the release's image (downloaded once; built here if none is published), or with `BUILD=1` (or in `local.mk`) built from the current code / stop it: Claude Code sessions have the desktop tools only while it runs. Run from a terminal in the desktop session (it reads `DISPLAY`, `XAUTHORITY`) |
 | `make mcp-register` | Once per machine: registers the MCP server (user scope) as `docker exec` into the container |
 | `make totp-setup` / `make totp-confirm CODE=…` | Once: the TOTP secret for the authenticator app (QR), then activate it with a code from the app (`make totp-replace` for a new one) |
 | `make pair [NAME=…] [LOCAL=1]` | QR code that pairs one phone, valid for 2 minutes: through the domain, or through adb with `LOCAL=1` (each way pairs on its own) |
 | `make phone` (`make adb`) | Finds a paired phone through adb (on the network by mDNS when adb has none) and points its `localhost:8084` at the daemon's local socket |
-| `make online` / `make offline` | Switch on / off everything the phone reaches: the container (screen, desktop tools), Claude Code's Remote Control and the phone's watcher. Nothing starts at login. The domain also needs its tunnel (for the author, `make up-d` in `my-server`) |
+| `make online` / `make offline` | Switch on / off everything the phone reaches: the container (screen, desktop tools), Claude Code's Remote Control and the phone's watcher; `online` also tells when a newer release is out. Nothing starts at login. The domain also needs its tunnel (for the author, `make up-d` in `my-server`) |
 | `make service-install [WORKDIR=…]` / `make service-uninstall` / `make service-status` | Once: install the units `make online` starts (Remote Control opening sessions in `WORKDIR`, default `~`; the phone's watcher when adb is installed) / remove them / see them |
 | `make cleanup-install` / `make cleanup-uninstall` | Switch on / remove the hourly deletion of the desktop tools' screenshots older than 24 hours (Claude Code keeps them in `~/.claude/projects/*/*/tool-results/`) |
 | `make devices` / `make revoke ID=…` | Paired phones / unpair one, dropping its connections at once |
