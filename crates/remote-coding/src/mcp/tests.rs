@@ -40,13 +40,14 @@ impl Harness {
     }
 
     async fn with_app_dirs(desktop: FakeDesktop, app_dirs: Vec<std::path::PathBuf>) -> Self {
-        Self::build(desktop, app_dirs, None).await
+        Self::build(desktop, app_dirs, None, None).await
     }
 
     async fn build(
         desktop: FakeDesktop,
         app_dirs: Vec<std::path::PathBuf>,
         audit: Option<crate::auth::Audit>,
+        activity: Option<tokio::sync::mpsc::UnboundedSender<crate::admin::Request>>,
     ) -> Self {
         let desktop = Arc::new(desktop);
         let backends = Backends {
@@ -61,6 +62,7 @@ impl Harness {
         tokio::spawn(async move {
             let server = DesktopServer::new(backends)
                 .with_audit(audit)
+                .with_activity(activity)
                 .serve(server_end)
                 .await
                 .unwrap();
@@ -643,6 +645,7 @@ async fn every_tool_call_is_audited() {
         FakeDesktop::new(rect(0, 0, 800, 600)),
         Vec::new(),
         Some(crate::auth::Audit::new(dir)),
+        None,
     )
     .await;
     harness.ok("type", json!({ "text": "hunter2" })).await;
@@ -656,4 +659,70 @@ async fn every_tool_call_is_audited() {
         .map(|event| event["tool"].clone())
         .collect();
     assert_eq!(tools, [json!("type"), json!("click")], "failed calls too");
+}
+
+#[tokio::test]
+async fn every_tool_call_is_announced_as_it_starts_and_ends() {
+    use crate::admin::Request;
+
+    let (sender, mut announced) = tokio::sync::mpsc::unbounded_channel();
+    let harness = Harness::build(
+        FakeDesktop::new(rect(0, 0, 800, 600)),
+        Vec::new(),
+        None,
+        Some(sender),
+    )
+    .await;
+    harness.ok("paste", json!({ "text": "hunter2" })).await;
+    harness.err("click", json!({ "x": 1, "y": 1 })).await;
+    let mut seen = Vec::new();
+    while let Ok(request) = announced.try_recv() {
+        seen.push(request);
+    }
+    let activity = |tool: &str, detail: Option<&str>, running| Request::Activity {
+        tool: tool.into(),
+        detail: detail.map(Into::into),
+        running,
+    };
+    assert_eq!(
+        seen,
+        [
+            activity("paste", Some("7"), true),
+            activity("paste", Some("7"), false),
+            activity("click", None, true),
+            activity("click", None, false),
+        ],
+        "the text itself never leaves; failed calls end too"
+    );
+}
+
+#[test]
+fn activity_details_say_little() {
+    let detail = |tool: &str, arguments: Value| super::activity_detail(tool, arguments.as_object());
+    assert_eq!(
+        detail("type", json!({ "text": "olá" })).as_deref(),
+        Some("3")
+    );
+    assert_eq!(
+        detail("key", json!({ "keys": "ctrl+s" })).as_deref(),
+        Some("ctrl+s")
+    );
+    assert_eq!(
+        detail("open_app", json!({ "name": "Slack" })).as_deref(),
+        Some("Slack")
+    );
+    assert_eq!(
+        detail(
+            "open_url",
+            json!({ "url": "https://user:pw@mail.example.com:8443/inbox?token=s3cret#x" })
+        )
+        .as_deref(),
+        Some("mail.example.com:8443")
+    );
+    assert_eq!(
+        detail("open_path", json!({ "path": "/home/me/secret/plan.pdf" })).as_deref(),
+        Some("plan.pdf")
+    );
+    assert_eq!(detail("click", json!({ "x": 1, "y": 2 })), None);
+    assert_eq!(detail("type", json!({})), None);
 }

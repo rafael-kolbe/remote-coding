@@ -29,6 +29,7 @@ use std::{
 };
 
 use data_encoding::HEXLOWER;
+use protocol::ClaudeActivity;
 pub(crate) use protocol::EndReason;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -227,6 +228,8 @@ pub(crate) struct Auth {
     state: Mutex<State>,
     live: Mutex<LiveConnections>,
     control: watch::Sender<bool>,
+    /// Claude's latest desktop tool call, for the phones to show.
+    activity: watch::Sender<Option<ClaudeActivity>>,
 }
 
 /// Locks a mutex even if a thread panicked holding it: the state behind
@@ -255,6 +258,7 @@ impl Auth {
             }),
             live: Mutex::new(LiveConnections::default()),
             control: watch::Sender::new(control_allowed),
+            activity: watch::Sender::new(None),
         })
     }
 
@@ -579,6 +583,17 @@ impl Auth {
     pub(crate) fn set_control(&self, allowed: bool) {
         self.control.send_replace(allowed);
         self.audit.record("control", json!({ "allowed": allowed }));
+    }
+
+    /// Claude's latest desktop tool call, and its changes.
+    pub(crate) fn activity(&self) -> watch::Receiver<Option<ClaudeActivity>> {
+        self.activity.subscribe()
+    }
+
+    /// Tells the connected phones what Claude does now. Not audited here:
+    /// the MCP server records each tool call itself.
+    pub(crate) fn set_activity(&self, activity: ClaudeActivity) {
+        self.activity.send_replace(Some(activity));
     }
 }
 

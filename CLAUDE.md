@@ -26,7 +26,8 @@ checked from outside (version 1.0.0). Phase 5 (for other people:
 `make install`, the guided install; adb as the main way, the domain
 optional; the phone's watcher that reconnects it; the ready-made image)
 done: version 1.1.0, the first public one. Version 1.2.0: the `paste` tool
-and `make update`.
+and `make update`. Version 1.3.0: the phone shows what Claude does on the
+PC; the toolbar stands on the right when the phone lies down.
 `README.md` is the GitHub front page: what it does, install, switch on.
 
 The hooks in `.claude/settings.json` run only when Claude Code is started in
@@ -68,7 +69,8 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | Tokens (random, kept only as SHA-256), TOTP (RFC 6238) | `crates/remote-coding/src/auth/token.rs`, `auth/totp.rs` |
 | The private data directory (`700`/`600`, atomic writes) and the audit log | `crates/remote-coding/src/auth/store.rs`, `auth/audit.rs` |
 | Sign-in HTTP API and its cookies | `crates/remote-coding/src/serve/api.rs` |
-| PC-only admin socket between the CLI and the running daemon | `crates/remote-coding/src/admin.rs` |
+| PWA: the line that says what Claude does on the PC (from the MCP's tool calls) | `web/src/activity.ts` |
+| PC-only admin socket between the CLI (and the MCP server, announcing tool calls) and the running daemon | `crates/remote-coding/src/admin.rs` |
 | Admin commands' output (QR codes, device list, TOTP setup) | `crates/remote-coding/src/commands.rs` |
 | PWA: sign-in API calls and messages | `web/src/auth.ts` |
 | Cloudflare Access token check (keys, audience, issuer, expiry) | `crates/remote-coding/src/auth/access.rs` (test-only keys in `auth/test-keys/`) |

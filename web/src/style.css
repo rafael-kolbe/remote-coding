@@ -54,7 +54,8 @@ body {
 
 #toast {
   position: fixed;
-  bottom: calc(64px + var(--keyboard, 0px));
+  /* Above the toolbar and the activity line. */
+  bottom: calc(100px + var(--keyboard, 0px));
   left: 50%;
   transform: translateX(-50%);
   max-width: 90%;
@@ -68,7 +69,7 @@ body {
   right: 8px;
   bottom: calc(8px + env(safe-area-inset-bottom, 0));
   display: flex;
-  gap: 6px;
+  gap: 4px;
   opacity: 0.85;
 }
 
@@ -79,8 +80,10 @@ body.typing #toolbar {
   bottom: auto;
 }
 
+/* 40 wide: the eight buttons fit a 360-pixel-wide phone in one row; 44
+   high, a finger's size. */
 #toolbar button {
-  min-width: 44px;
+  min-width: 40px;
   height: 44px;
   border: 0;
   border-radius: 10px;
@@ -96,6 +99,83 @@ body.typing #toolbar {
 
 #toolbar button.on {
   background: #2a6;
+}
+
+/* Claude's line sits just above the toolbar, where the eyes already are;
+   it never takes a touch meant for the screen. */
+#activity {
+  position: fixed;
+  right: 8px;
+  bottom: calc(60px + env(safe-area-inset-bottom, 0));
+  max-width: calc(100vw - 16px);
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #222d;
+  color: #bbb;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+#activity[hidden] {
+  display: none;
+}
+
+#activity.running {
+  background: #2a6d;
+  color: #fff;
+  animation: working 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes working {
+  to {
+    opacity: 0.65;
+  }
+}
+
+/* While typing the toolbar goes to the top; the line follows it. */
+body.typing #activity {
+  top: calc(60px + env(safe-area-inset-top, 0));
+  bottom: auto;
+}
+
+/* Lying down, the screen fills the height and the empty band is at the
+   side: the toolbar stands in a column on the right, out of the picture,
+   and Claude's line sits at the bottom, beside it. While typing it stays a
+   row at the top, above the keyboard. */
+@media (orientation: landscape) {
+  body:not(.typing) #toolbar {
+    top: 50%;
+    right: calc(8px + env(safe-area-inset-right, 0));
+    bottom: auto;
+    transform: translateY(-50%);
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  body:not(.typing) #toolbar button {
+    height: 40px;
+  }
+
+  body:not(.typing) #activity {
+    right: calc(56px + env(safe-area-inset-right, 0));
+    bottom: calc(8px + env(safe-area-inset-bottom, 0));
+    max-width: calc(100vw - 72px);
+  }
+
+  /* The menu button is at the top of the column: open the menu to its left. */
+  body:not(.typing) #menu {
+    top: 0;
+    right: calc(100% + 6px);
+    bottom: auto;
+    left: auto;
+  }
+
+  #toast {
+    bottom: calc(48px + var(--keyboard, 0px));
+  }
 }
 
 #view-only {
@@ -172,6 +252,7 @@ body.typing #toolbar {
 
 /* Nothing of the screen view while signed out. */
 body.signed-out #toolbar,
+body.signed-out #activity,
 body.signed-out #status,
 body.signed-out #view-only {
   display: none;

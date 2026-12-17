@@ -94,6 +94,11 @@ On the phone:
 | ⌨ | The phone's keyboard types on the PC |
 | ⋯ | Switch between local and domain, sign out |
 
+Above the toolbar, a line says what Claude does on the PC as it happens
+("Claude está colando 120 caracteres…"), and what it did last, so you need
+not switch to the Claude app to know whether it is working. Lying the phone
+down puts the toolbar in a column on the right, beside the screen.
+
 The app updates itself after a new build is deployed.
 
 ## Update

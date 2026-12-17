@@ -297,6 +297,18 @@ no Cloudflare: o caminho principal é o local (adb); o domínio fica opcional.
 - Fora daqui por enquanto: Wayland, Tailscale.
 
 ### Fase 6 — Refinamentos
+- **O que o Claude está fazendo, no app (v1.3.0):** cada ferramenta do MCP avisa o
+  daemon (pelo socket de administração) quando começa e quando termina, e o
+  daemon repassa aos celulares conectados. Acima da barra de ícones aparece
+  "Claude está clicando…" enquanto roda e "Claude clicou · há 12 s" depois
+  (some depois de 1 minuto). Assim não é preciso trocar para o app do Claude
+  para saber se ele está trabalhando. Vai só o nome da ferramenta e um
+  detalhe inofensivo: quantos caracteres (nunca o texto), as teclas, o app,
+  o host do site, o nome do arquivo.
+- **Barra de ícones com o celular deitado (v1.3.0):** em paisagem, vira uma coluna à
+  direita, na faixa preta ao lado da tela, em vez de cobrir a parte de baixo.
+- **Próxima versão: o chat dentro do app** (ver "Migração para a abordagem
+  completa"), para não alternar entre a tela e o app do Claude.
 - **Colar (`paste`, v1.2.0):** o Slack (e outros apps Electron, editores ricos)
   processa uns 5 caracteres por segundo e embaralha ou perde teclas digitadas
   mais rápido. O `paste` põe o texto na área de transferência do X11 e aperta
@@ -376,6 +388,8 @@ iguais: nada das fases 1–4 se perde.
 | `make update` vai até a última tag, não até a ponta da `main` | A imagem pronta existe por versão, e uma versão foi testada inteira. Para sem mudar nada em clone mexido à mão, em outra branch ou com commits que a versão não tem: a pessoa decide, o script só explica. |
 | `make update` não reinicia o Remote Control | A atualização pode vir de uma conversa dele (pelo celular); reiniciá-lo a cortaria no meio. Se a unidade mudou, avisa para `make offline`/`make online`. |
 | Aviso de versão nova só no `make online` | É quando a pessoa está no PC ligando tudo; sem serviço a mais rodando nem consulta periódica ao GitHub. Só avisa: atualizar é sempre um pedido dela. |
+| Atividade do Claude vai pelo socket de administração, sem esperar resposta | O MCP e o daemon são processos diferentes no mesmo container, e só o daemon fala com os celulares. O socket já é só do usuário do PC (`700`). O aviso sai numa fila à parte: uma ferramenta nunca espera o celular, e daemon desligado só quer dizer que ninguém está olhando. |
+| Só nome da ferramenta e um detalhe curto vão para o celular | O celular já vê a tela, mas texto digitado (senhas) e query de URL (tokens) não precisam passar por mais um caminho; o daemon ainda limita tamanho e caracteres. |
 
 ## Em aberto
 

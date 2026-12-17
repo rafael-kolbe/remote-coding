@@ -14,7 +14,10 @@
 //! `list_windows`) can be allowed outright, and what acts asks for approval,
 //! which reaches the phone through Remote Control.
 //!
-//! Every tool call goes to the audit log (see [`audit_event`]).
+//! Every tool call goes to the audit log (see [`audit_event`]), and to the
+//! phones through the screen daemon, when it runs, as it starts and ends
+//! (see [`activity_detail`]): the person watching the screen on the phone
+//! sees that Claude is at work.
 
 mod params;
 #[cfg(test)]
@@ -42,7 +45,12 @@ use rmcp::{
 };
 use serde_json::{Value, json};
 
-use crate::auth::Audit;
+use tokio::sync::mpsc;
+
+use crate::{
+    admin,
+    auth::{Audit, DataDir},
+};
 
 use params::{
     ClickParams, DragParams, KeyParams, MoveParams, OpenAppParams, OpenPathParams, OpenUrlParams,
@@ -112,11 +120,29 @@ pub(crate) struct DesktopServer {
     tool_router: ToolRouter<Self>,
     /// Where tool calls are recorded; `None` in tests.
     audit: Option<Audit>,
+    /// Where tool calls are announced for the phones (see [`announcer`]);
+    /// `None` when there is nowhere to announce them.
+    activity: Option<mpsc::UnboundedSender<admin::Request>>,
+}
+
+/// Passes the announcements of tool calls to the screen daemon, in order,
+/// one at a time, off the tools' way: a tool never waits for the phones,
+/// and a daemon that is not running only means nobody is watching.
+fn announcer(dir: DataDir) -> mpsc::UnboundedSender<admin::Request> {
+    let (sender, mut requests) = mpsc::unbounded_channel::<admin::Request>();
+    tokio::spawn(async move {
+        while let Some(request) = requests.recv().await {
+            let dir = dir.clone();
+            let _ = tokio::task::spawn_blocking(move || admin::request(&dir, &request)).await;
+        }
+    });
+    sender
 }
 
 /// Starts the server on stdin/stdout, against the X desktop in `$DISPLAY`,
-/// opening apps, URLs and files with `launcher` and recording tool calls in
-/// the data directory's audit log, and serves until the client hangs up.
+/// opening apps, URLs and files with `launcher`, recording tool calls in
+/// the data directory's audit log and announcing them to the screen daemon
+/// through its admin socket there, and serves until the client hangs up.
 ///
 /// # Errors
 ///
@@ -133,10 +159,12 @@ pub(crate) fn run(launcher: desktop::SystemLauncher) -> Result<(), Box<dyn std::
     };
     // The tools work without the log (a data directory the MCP server
     // cannot open must not take Claude's hands away), but say so.
-    let audit = match crate::commands::data_dir() {
-        Ok(dir) => Some(Audit::new(dir)),
+    let dir = match crate::commands::data_dir() {
+        Ok(dir) => Some(dir),
         Err(error) => {
-            eprintln!("remote-coding: tool calls will not be audited: {error}");
+            eprintln!(
+                "remote-coding: tool calls will not be audited nor shown on the phone: {error}"
+            );
             None
         }
     };
@@ -147,7 +175,8 @@ pub(crate) fn run(launcher: desktop::SystemLauncher) -> Result<(), Box<dyn std::
         .build()?
         .block_on(async {
             DesktopServer::new(backends)
-                .with_audit(audit)
+                .with_audit(dir.clone().map(Audit::new))
+                .with_activity(dir.map(announcer))
                 .serve(rmcp::transport::stdio())
                 .await?
                 .waiting()
@@ -194,6 +223,26 @@ impl DesktopServer {
             view: Arc::default(),
             tool_router: Self::tool_router(),
             audit: None,
+            activity: None,
+        }
+    }
+
+    /// The server, announcing tool calls through `activity`.
+    pub(crate) fn with_activity(
+        mut self,
+        activity: Option<mpsc::UnboundedSender<admin::Request>>,
+    ) -> Self {
+        self.activity = activity;
+        self
+    }
+
+    fn announce(&self, tool: &str, detail: Option<&String>, running: bool) {
+        if let Some(activity) = &self.activity {
+            let _ = activity.send(admin::Request::Activity {
+                tool: tool.to_owned(),
+                detail: detail.cloned(),
+                running,
+            });
         }
     }
 
@@ -623,6 +672,33 @@ pub(crate) fn audit_event(tool: &str, arguments: Option<&JsonObject>) -> Value {
     json!({ "tool": tool, "arguments": kept })
 }
 
+/// What the phones are told of a tool call besides its name: never typed
+/// or pasted text (only how long it is, as in the audit log), never a
+/// URL's path or query (only its host), never a path's folders (only the
+/// file's name).
+pub(crate) fn activity_detail(tool: &str, arguments: Option<&JsonObject>) -> Option<String> {
+    let text = |name: &str| arguments?.get(name)?.as_str();
+    match tool {
+        "type" | "paste" => text("text").map(|text| text.chars().count().to_string()),
+        "key" => text("keys").map(str::to_owned),
+        "open_app" => text("name").map(str::to_owned),
+        "open_url" => text("url").map(|url| {
+            let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host)
+                .to_owned()
+        }),
+        "open_path" => text("path").and_then(|path| {
+            std::path::Path::new(path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        }),
+        _ => None,
+    }
+}
+
 #[tool_handler(router = self.tool_router)]
 // The macro writes `async` trait methods that only return a ready value; the
 // code is generated and not ours to change.
@@ -640,9 +716,15 @@ impl ServerHandler for DesktopServer {
                 audit_event(&request.name, request.arguments.as_ref()),
             );
         }
-        self.tool_router
+        let tool = request.name.to_string();
+        let detail = activity_detail(&tool, request.arguments.as_ref());
+        self.announce(&tool, detail.as_ref(), true);
+        let result = self
+            .tool_router
             .call(ToolCallContext::new(self, request, context))
-            .await
+            .await;
+        self.announce(&tool, detail.as_ref(), false);
+        result
     }
 
     fn get_info(&self) -> ServerConfig {
