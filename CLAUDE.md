@@ -14,8 +14,8 @@ everything; the phone is only a remote control.
 
 ## Status
 
-Phase 0 (foundation) done: workspace, lints, `make check`, the comment review
-on every commit. Next: phase 1 (desktop MCP server).
+Phase 0 (foundation) and phase 1 (desktop MCP server: `remote-coding mcp`)
+done. Next: phase 2 (live screen on the phone, localhost).
 
 The hooks in `.claude/settings.json` run only when Claude Code is started in
 this directory (`cd remote-coding && claude`), not from `my-server/`.
@@ -29,8 +29,15 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | Concept | Location |
 | --- | --- |
 | The binary and its CLI (subcommands arrive with their phases) | `crates/remote-coding/src/main.rs` |
-| Screen capture and input (`ScreenSource`, `InputSink`, X11 impl, fakes) *(phase 1)* | `crates/desktop/` |
-| MCP server (desktop tools for Claude Code) *(phase 1)* | `crates/remote-coding/src/mcp/` |
+| Desktop traits (`ScreenSource`, `InputSink`, `WindowManager`, `Launcher`) and the crate's `Error` | `crates/desktop/src/lib.rs`, `screen.rs`, `input.rs`, `windows.rs`, `launch.rs`, `error.rs` |
+| Screen vs image coordinates (`Point`, `ImagePoint`, `ScaledView`) | `crates/desktop/src/geometry.rs` |
+| Captured frames: scaling, PNG/JPEG encoding | `crates/desktop/src/frame.rs` |
+| Gestures over `InputSink` (click, drag, scroll, key combination) | `crates/desktop/src/input.rs` |
+| Key names and combinations, keysym of a character | `crates/desktop/src/keys.rs` |
+| Installed applications (`.desktop` entries) and finding one by name | `crates/desktop/src/apps.rs` |
+| X11 implementation (capture, XTest input, EWMH windows, keymap) | `crates/desktop/src/x11/` |
+| Fake desktop for tests (feature `fake`) | `crates/desktop/src/fake.rs` |
+| MCP server (desktop tools for Claude Code) and its tests | `crates/remote-coding/src/mcp/` (`mod.rs` tools, `params.rs` arguments, `tests.rs`) |
 | Wire protocol between daemon and PWA (messages, generated TS types) *(phase 2)* | `crates/protocol/` |
 | Screen daemon (HTTP/WS, streaming, direct control) *(phase 2)* | `crates/remote-coding/src/serve/` |
 | PWA (phone screen client) *(phase 2)* | `web/` |
@@ -49,6 +56,8 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | Command | What it does |
 | --- | --- |
 | `make setup` | Once per clone: enables the git hooks in `.githooks/` |
+| `make install` | Installs `remote-coding` in `~/.cargo/bin`, the binary Claude Code starts; rerun after changes |
+| `make test-x11` | Read-only tests against the real X desktop (screen, windows, keymap; no input) |
 | `make check` | Everything that must pass before a change is done: fmt, clippy (warnings are errors), tests, unused deps, docs, script tests, no skipped tests; then lists comments to review |
 | `make stale-comments` | Comments whose code changed while they did not (`STAGED=1`: the next commit; `BASE=origin/main`: a branch) |
 | `make fmt` / `make docs` | Format the Rust code / build and open the docs |
@@ -107,7 +116,8 @@ Everything is tested. Rust unit tests live in the same file
 `ScreenSource`/`InputSink` (screens of varied sizes, to catch coordinate
 scaling bugs) and an in-process MCP client. No test in `make check` touches the
 real desktop or the Claude account; tests that must (the X11 implementation)
-sit behind a cargo feature and their own `make` target, run on purpose.
+sit behind a cargo feature (`x11-tests`) and their own `make` target
+(`make test-x11`), run on purpose.
 `#[ignore]` is not allowed (`make check` fails on it): a skipped test is dead or
 hiding a failure.
 

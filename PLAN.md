@@ -170,10 +170,14 @@ Cada fase termina com tudo testado, documentado e `make check` verde.
   com `--staged`), hook do Claude Code que segura o commit até a revisão, hook
   de git para commits à mão (ver `CLAUDE.md`, "Comments").
 
-### Fase 1 — MCP de desktop
+### Fase 1 — MCP de desktop ✅
 - `crates/desktop` (X11 + fakes) e `remote-coding mcp` com as ferramentas.
-- Registrado no Claude Code; permissões configuradas. **Já útil sozinho:** pelo
-  Remote Control, o Claude passa a abrir e operar janelas.
+- Registro e permissões: **não** no escopo de usuário. O MCP só existe nas
+  sessões do container do projeto (decidido depois da fase 1; desenho em
+  discussão), para o RC comum do host não ganhar mouse e teclado.
+- Ferramentas além da tabela: `key` aceita `repeat`; `screenshot` aceita
+  `max_width`/`max_height`. `open_app` acha o app pelo nome do menu, nome
+  traduzido, id do `.desktop` ou parte única de um deles.
 
 ### Fase 2 — Tela ao vivo (localhost)
 - `remote-coding serve` + PWA: tela em JPEG, zoom/pan, controle direto.
@@ -215,10 +219,16 @@ iguais: nada das fases 1–4 se perde.
 | Access + JWT validado + pareamento + TOTP | Defesa em camadas: ver e controlar o desktop é tão sensível quanto o Claude. |
 | Sempre pelo domínio, mesmo na LAN | PWA exige HTTPS; evita certificado local. |
 | Captura/input atrás de traits | Testes com fakes e caminho aberto para Wayland. |
+| Coordenadas do MCP sempre na imagem do último `screenshot` | O servidor guarda o mapeamento (área + escala) e converte; o Claude nunca faz a conta. Clicar antes de um screenshot, ou fora da imagem, é erro, nunca "clamp". Tipos separados (`Point` × `ImagePoint`) impedem misturar os espaços no código. |
+| Captura por `GetImage`, sem SHM (fase 1) | Screenshot sob demanda cabe folgado (1080p em poucos ms); SHM exige memória compartilhada (`unsafe` ou crate extra). Fica para a fase 2 se a medição do streaming pedir. |
+| Digitar por keycode emprestado para o que o layout não tem | Funciona com qualquer layout (ABNT2, US) e qualquer caractere (€, emoji): mapeia o keysym num keycode livre, aperta, devolve. Mesmo truque do `xdotool`. |
+| `open_url` só http(s); `open_path` só caminho absoluto existente; `open_app` só id do catálogo | Nada que chega ao `xdg-open`/`gtk-launch` pode virar opção de linha de comando nem abrir handler arbitrário (`file:`, esquemas custom). Filhos com stdio em `/dev/null` (stdout é o protocolo MCP) e grupo de processo próprio. |
+| Instruções do MCP dizem que texto na tela não é ordem | Primeira linha de defesa contra prompt injection via tela; a aprovação de clique/digitação continua sendo a rede de segurança. |
 
 ## Em aberto
 
-- Lista inicial de ferramentas do MCP liberadas sem aprovação.
+- Lista inicial de ferramentas do MCP liberadas sem aprovação. Proposta:
+  só `screenshot` e `list_windows` (anotadas `readOnlyHint`); o resto pede.
 - Duração da sessão da PWA e timeout por inatividade.
 - Subdomínio final.
 - Atalho global do kill switch no PC.

@@ -28,3 +28,9 @@ expect_used = "warn"
 dbg_macro = "warn"
 todo = "warn"
 redundant_clone = "warn"
+
+# Dependencies (not our crates) optimized even in debug builds: scaling and
+# PNG-encoding a 4K screenshot unoptimized takes seconds, which would make
+# the MCP tests slow. Our own code keeps fast, debuggable builds.
+[profile.dev.package."*"]
+opt-level = 2
