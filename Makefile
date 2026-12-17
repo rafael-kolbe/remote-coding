@@ -14,7 +14,7 @@ SHELL := /bin/bash
 # shell that has not loaded ~/.cargo/env.
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: help install update phone cleanup-install cleanup-uninstall setup up down online offline mcp-register adb service-install service-uninstall service-status remote-control-install remote-control-on remote-control-off pair devices revoke control-on control-off totp-setup totp-replace totp-confirm audit web check check-rust check-web check-scripts check-skipped-tests test-x11 fmt docs stale-comments
+.PHONY: help install update phone cleanup-install cleanup-uninstall setup up down online offline mcp-register adb service-install service-uninstall service-status remote-control-install remote-control-on remote-control-off whisper-install pair devices revoke control-on control-off totp-setup totp-replace totp-confirm audit web check check-rust check-web check-scripts check-skipped-tests test-x11 fmt docs stale-comments
 
 help:
 	@echo "  make install         guided install: checks this PC, asks before each change, pairs the phone"
@@ -180,6 +180,21 @@ remote-control-off:
 	-systemctl --user stop $(REMOTE_CONTROL)
 	cd "$(UNIT_DIR)" && rm -f $(REMOTE_CONTROL)
 	systemctl --user daemon-reload
+
+# Optional: Whisper on this PC for the chat's microphone (the audio stays
+# here), in its own Python environment, with the NVIDIA libraries when the
+# PC has a card. Then fetches the model, so the first sentence does not wait
+# for it. Safe to run again (it updates).
+WHISPER_ENV := $(HOME)/.local/share/remote-coding-whisper
+whisper-install:
+	python3 -m venv "$(WHISPER_ENV)"
+	@# PyAV 17 dropped an argument faster-whisper 1.2 still passes when it decodes audio.
+	"$(WHISPER_ENV)/bin/pip" install --quiet --upgrade pip faster-whisper "av<17"
+	@if nvidia-smi >/dev/null 2>&1; then \
+		echo "NVIDIA card found: its libraries too"; \
+		"$(WHISPER_ENV)/bin/pip" install --quiet nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"; \
+	fi
+	"$(WHISPER_ENV)/bin/python" scripts/whisper_worker.py download
 
 service-uninstall:
 	-systemctl --user stop $(PHONE_WATCH) $(CHAT) $(REMOTE_CONTROL)

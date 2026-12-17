@@ -3,6 +3,7 @@ see, Claude Code's output as chat events, and the service end to end against
 a fake `claude` (fake_claude.py) in a throwaway home folder."""
 
 import asyncio
+import base64
 import importlib.util
 import json
 import os
@@ -19,6 +20,7 @@ sys.modules["chat"] = chat
 spec.loader.exec_module(chat)
 
 FAKE_CLAUDE = HERE / "fake_claude.py"
+FAKE_WHISPER = HERE / "fake_whisper.py"
 
 
 class Home(unittest.TestCase):
@@ -162,6 +164,43 @@ class SessionsTest(Home):
         self.assertEqual(past[-1], {"kind": "user_text", "text": str(chat.PAST_EVENTS + 4)})
 
 
+class UsageTest(unittest.TestCase):
+    def test_windows_in_percent_with_their_reset(self):
+        info = {"unifiedWindows": {
+            "five_hour": {"utilization": 1.2, "resetsAt": 10},
+            "seven_day": {"utilization": "x", "resetsAt": 20}}}
+        self.assertEqual(chat.usage_of(info, now=5), {
+            "five_hour": {"percent": 100, "resets_at": 10}, "seven_day": None, "usage_at": 5})
+        self.assertIsNone(chat.usage_of({"status": "allowed"}))
+
+    def test_windows_from_a_usage_report(self):
+        report = {"rate_limits_available": True, "rate_limits": {
+            "five_hour": {"utilization": 85.6, "resets_at": "2026-12-17T22:30:00+00:00"},
+            "seven_day": {"utilization": 35, "resets_at": "not a date"}}}
+        self.assertEqual(chat.usage_from_report(report, now=5), {
+            "five_hour": {"percent": 86, "resets_at": 1797546600}, "seven_day": None, "usage_at": 5})
+        self.assertIsNone(chat.usage_from_report({"rate_limits_available": False, "rate_limits": None}))
+        self.assertIsNone(chat.usage_from_report({"rate_limits_available": True, "rate_limits": {}}))
+
+
+class WhisperTest(unittest.IsolatedAsyncioTestCase):
+    async def test_not_installed_says_how_to_install(self):
+        whisper = chat.Whisper(Path("/nonexistent/bin/python"), FAKE_WHISPER)
+        available, detail = await whisper.status()
+        self.assertFalse(available)
+        self.assertIn("make whisper-install", detail)
+
+    async def test_a_worker_that_cannot_load_says_why(self):
+        os.environ["FAKE_WHISPER"] = "broken"
+        try:
+            whisper = chat.Whisper(Path(sys.executable), FAKE_WHISPER)
+            self.assertEqual(await whisper.status(), (False, "faster-whisper não carregou: no module"))
+            with self.assertRaises(RuntimeError):
+                await whisper.transcribe(Path("/nonexistent.webm"))
+        finally:
+            os.environ["FAKE_WHISPER"] = "ok"
+
+
 class TranslatorTest(unittest.TestCase):
     def test_pieces_tools_and_turn_ends(self):
         translate = chat.Translator()
@@ -185,6 +224,13 @@ class TranslatorTest(unittest.TestCase):
             translate.events({"type": "result", "subtype": "success", "is_error": False}),
             [{"kind": "turn_end", "error": None}],
         )
+
+    def test_mode_changes_said_by_claude_code(self):
+        translate = chat.Translator()
+        status = {"type": "system", "subtype": "status", "status": None}
+        self.assertEqual(translate.events(dict(status, permissionMode="default")), [{"kind": "mode", "mode": "ask"}])
+        self.assertEqual(translate.events(dict(status, permissionMode="auto")), [{"kind": "mode", "mode": "auto"}])
+        self.assertEqual(translate.events(dict(status, permissionMode="plan")), [])
 
     def test_whole_text_when_no_pieces_came_and_subagents_left_out(self):
         translate = chat.Translator()
@@ -221,7 +267,15 @@ class ServiceTest(Home, unittest.IsolatedAsyncioTestCase):
         os.environ["FAKE_CLAUDE_LOG"] = str(self.log)
         self.socket = Path(self.temp.name) / "chat.sock"
         self.projects = Path(self.temp.name) / "claude/projects"
-        self.service = chat.Service(str(FAKE_CLAUDE), self.home, answer_within=0.5, projects=self.projects)
+        self.account = Path(self.temp.name) / "account"
+        os.environ["FAKE_CLAUDE_ACCOUNT"] = str(self.account)
+        os.environ["FAKE_WHISPER"] = "ok"
+        self.whisper_log = Path(self.temp.name) / "whisper.log"
+        os.environ["FAKE_WHISPER_LOG"] = str(self.whisper_log)
+        self.service = chat.Service(
+            str(FAKE_CLAUDE), self.home, answer_within=0.5, projects=self.projects,
+            whisper=chat.Whisper(Path(sys.executable), FAKE_WHISPER),
+        )
         self.server = asyncio.create_task(chat.serve(self.service, self.socket, signals=False))
         for _ in range(100):
             if self.socket.exists():
@@ -232,6 +286,7 @@ class ServiceTest(Home, unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         self.writer.close()
         await self.service.close(None)
+        await self.service.whisper.stop()
         self.server.cancel()
 
     async def command(self, command, sender=7):
@@ -274,7 +329,7 @@ class ServiceTest(Home, unittest.IsolatedAsyncioTestCase):
         self.assertIn("--permission-prompt-tool", args)
         self.assertNotIn("--resume", args)
         await self.command({"op": "send", "text": "oi"})
-        events = await self.events_until("turn_end")
+        events = [event for event in await self.events_until("turn_end") if event["kind"] != "account"]
         self.assertEqual(
             events,
             [
@@ -291,6 +346,105 @@ class ServiceTest(Home, unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.event())["event"], {"kind": "session", "session_id": "abc-123"})
         args = (await self.started())["args"]
         self.assertEqual(args[args.index("--resume") + 1], "abc-123")
+        self.assertIn("--allow-account-switch", args, "a conversation of the account before still continues")
+
+    async def test_the_account_to_the_sender(self):
+        await self.command({"op": "account"}, sender=3)
+        self.assertEqual(await self.event(), {"to": 3, "event": {
+            "kind": "account", "email": "me@x.com", "plan": "pro", "switching": False,
+            "five_hour": None, "seven_day": None, "usage_at": None}})
+
+    async def test_the_plan_usage_of_each_answer_goes_to_every_phone(self):
+        await self.command({"op": "account"}, sender=3)
+        await self.event()
+        await self.open()
+        await self.command({"op": "send", "text": "oi"})
+        events = await self.events_until("turn_end")
+        [account] = [event for event in events if event["kind"] == "account"]
+        self.assertEqual(account["email"], "me@x.com")
+        self.assertEqual(account["five_hour"], {"percent": 79, "resets_at": 1797546600})
+        self.assertEqual(account["seven_day"], {"percent": 33, "resets_at": 1798059600})
+        # The same usage again is not news.
+        await self.command({"op": "send", "text": "oi"})
+        events = await self.events_until("turn_end")
+        self.assertFalse([event for event in events if event["kind"] == "account"])
+
+    async def test_refreshing_the_usage_sends_claude_no_message(self):
+        await self.command({"op": "refresh_usage"}, sender=3)
+        account = (await asyncio.wait_for(self.event(), 10))
+        self.assertIsNone(account["to"], "every phone sees it")
+        self.assertEqual(account["event"]["email"], "me@x.com")
+        self.assertEqual(account["event"]["five_hour"], {"percent": 86, "resets_at": 1797546600})
+        self.assertEqual(account["event"]["seven_day"], {"percent": 35, "resets_at": 1798059600})
+        self.assertIsNotNone(account["event"]["usage_at"])
+        started = await self.started()
+        self.assertNotIn("--resume", started["args"])
+        self.assertNotEqual(started["cwd"], str(self.home), "an empty folder of its own")
+        self.assertFalse(Path(started["cwd"]).exists(), "the folder goes away with it")
+
+    async def test_a_usage_that_cannot_be_read_says_so_to_the_sender(self):
+        os.environ["FAKE_CLAUDE_USAGE"] = "none"
+        self.addCleanup(os.environ.pop, "FAKE_CLAUDE_USAGE")
+        await self.command({"op": "refresh_usage"}, sender=3)
+        self.assertEqual(await asyncio.wait_for(self.event(), 10), {"to": 3, "event": {
+            "kind": "error", "message": "Não consegui ler o uso do plano do Claude."}})
+        self.assertEqual(self.service.usage["usage_at"], None)
+
+    async def test_switching_account_tells_every_phone_and_ends_the_chat(self):
+        await self.open()
+        await self.command({"op": "switch_account", "email": "work@x.com"}, sender=3)
+        no_usage = {"five_hour": None, "seven_day": None, "usage_at": None}
+        self.assertEqual(await self.event(), {"to": None, "event": {
+            "kind": "account", "email": "me@x.com", "plan": "pro", "switching": True, **no_usage}})
+        events = [(await self.event())["event"] for _ in range(2)]
+        self.assertEqual(events, [
+            {"kind": "closed", "reason": "a conta do Claude foi trocada"},
+            {"kind": "account", "email": "work@x.com", "plan": "pro", "switching": False, **no_usage},
+        ])
+
+    async def test_a_sign_in_that_fails_says_why_and_keeps_the_chat(self):
+        self.account.write_text("fail-login")
+        await self.open()
+        await self.command({"op": "switch_account", "email": None}, sender=3)
+        self.assertTrue((await self.event())["event"]["switching"])
+        failed = await self.event()
+        self.assertEqual(failed["to"], 3)
+        self.assertIn("the browser was closed", failed["event"]["message"])
+        self.assertFalse((await self.event())["event"]["switching"])
+        self.assertIsNotNone(self.service.chat, "the chat goes on")
+
+    async def test_whisper_says_where_it_runs_to_the_sender(self):
+        await self.command({"op": "voice_status"}, sender=3)
+        self.assertEqual(await self.event(), {"to": 3, "event": {"kind": "voice", "whisper": True, "detail": "GPU"}})
+
+    async def test_a_recording_becomes_text_and_its_file_is_gone(self):
+        audio = base64.b64encode(b"x" * 300).decode()
+        await self.command({"op": "transcribe", "audio": audio, "mime": "audio/webm;codecs=opus"}, sender=3)
+        self.assertEqual(await self.event(), {"to": 3, "event": {"kind": "transcript", "text": "ouvi 300 bytes de .webm"}})
+        [path] = self.whisper_log.read_text().split()
+        self.assertFalse(Path(path).exists(), "the recording does not stay on disk")
+        await self.command({"op": "transcribe", "audio": base64.b64encode(b"fail").decode(), "mime": "audio/ogg"})
+        failed = await self.event()
+        self.assertEqual(failed["event"]["kind"], "error")
+        self.assertIn("não entendeu", failed["event"]["message"])
+        # The worker goes on after a bad recording.
+        await self.command({"op": "transcribe", "audio": audio, "mime": "audio/mp4"})
+        self.assertEqual((await self.event())["event"]["text"], "ouvi 300 bytes de .m4a")
+
+    async def test_bad_recordings_never_reach_whisper(self):
+        for audio, mime in (("não é base64!", "audio/webm"), (base64.b64encode(b"x").decode(), "text/html")):
+            await self.command({"op": "transcribe", "audio": audio, "mime": mime}, sender=3)
+            routed = await self.event()
+            self.assertEqual((routed["to"], routed["event"]["kind"]), (3, "error"))
+        self.assertFalse(self.whisper_log.exists())
+
+    async def test_the_mode_changes_in_the_chat_open(self):
+        await self.open(mode="ask")
+        await self.command({"op": "set_mode", "mode": "auto"}, sender=3)
+        routed = await self.event()
+        self.assertEqual(routed, {"to": None, "event": {"kind": "mode", "mode": "auto"}}, "every phone hears of it")
+        await self.command({"op": "set_mode", "mode": "plan"}, sender=3)
+        self.assertEqual((await self.event())["event"]["kind"], "error")
 
     async def test_resuming_shows_where_the_conversation_stopped(self):
         write_session(self.projects, self.home / "projetos/alpha", "abc-123",

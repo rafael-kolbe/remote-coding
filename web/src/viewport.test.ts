@@ -9,7 +9,6 @@ import {
   REVEAL_MARGIN,
   reveal,
   screenPixel,
-  toggleZoom,
   wantedFrameSize,
   zoomAt,
 } from "./viewport";
@@ -86,18 +85,6 @@ describe("zoom and pan", () => {
     expect(pan(zoomed, v, phone, { x: 500, y: 500 }).origin).toEqual({ x: 0, y: 0 });
     const far = pan(zoomed, v, phone, { x: -100000, y: -100000 });
     expect(far.origin).toEqual({ x: 1920 - 400, y: 1080 - 800 });
-  });
-});
-
-describe("toggleZoom", () => {
-  it("goes to 100% around the tap and back to fitted", () => {
-    const v = view(1920, 1080);
-    const start = fitted(v, phone);
-    const anchor = { x: 200, y: 400 };
-    const actual = toggleZoom(start, v, phone, anchor);
-    expect(actual.scale).toBeCloseTo(1 / 3);
-    expect(screenPixel(actual, v, anchor)).toEqual(screenPixel(start, v, anchor));
-    expect(toggleZoom(actual, v, phone, anchor)).toEqual(start);
   });
 });
 

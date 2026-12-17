@@ -176,18 +176,6 @@ export function reveal(viewport: Viewport, view: View, canvas: Canvas, target: P
 }
 
 /**
- * Double tap: from a fitted view to 100% around the tapped point, from any
- * zoom back to fitted.
- */
-export function toggleZoom(viewport: Viewport, view: View, canvas: Canvas, anchor: Point): Viewport {
-  const fit = fitScale(view, canvas);
-  if (viewport.scale > fit * 1.01) {
-    return fitted(view, canvas);
-  }
-  return zoomAt(viewport, view, canvas, anchor, Math.max(actualScale(canvas), fit) / viewport.scale);
-}
-
-/**
  * The largest frame worth receiving at this zoom: the screen at the
  * resolution the phone displays it, in device pixels, never above the
  * screen itself (the daemon never scales up anyway).

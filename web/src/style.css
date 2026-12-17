@@ -80,7 +80,7 @@ body.typing #toolbar {
   bottom: auto;
 }
 
-/* 40 wide: the eight buttons fit a 360-pixel-wide phone in one row; 44
+/* 40 wide: the buttons fit a 360-pixel-wide phone in one row; 44
    high, a finger's size. */
 #toolbar button {
   min-width: 40px;
@@ -300,6 +300,75 @@ body.typing #menu {
   display: none;
 }
 
+/* Voz: Whisper | Google, side by side; the one in use lit, one that is
+   not there grey. */
+#voice-engines {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px 0 12px;
+}
+
+#voice-engines span {
+  flex: none;
+  margin-right: 4px;
+}
+
+#menu #voice-engines button {
+  flex: 1;
+  min-width: 0;
+  padding: 0 8px;
+}
+
+#menu #voice-engines button.on {
+  background: #2a6;
+}
+
+#menu #voice-engines button:disabled {
+  color: #666;
+  background: #1a1a1a;
+}
+
+.menu-note {
+  max-width: 240px;
+  margin: 0 12px 6px;
+  color: #999;
+  font-size: 12px;
+  white-space: normal;
+}
+
+.menu-note:empty {
+  display: none;
+}
+
+/* The account and its usage, with ↻ beside them. */
+#claude-usage {
+  display: flex;
+  align-items: flex-start;
+}
+
+#claude-usage .menu-note {
+  flex: 1;
+}
+
+#menu #claude-usage-refresh {
+  flex: none;
+  width: 40px;
+  min-width: 0;
+  margin: 0 4px 6px 0;
+  padding: 0;
+}
+
+#menu #claude-usage-refresh.busy {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 #drag-mode .drag-icon,
 #drag-mode.on .pan-icon {
   display: none;
@@ -424,7 +493,7 @@ body.signed-out #chat {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   overflow: hidden;
   white-space: nowrap;
@@ -436,9 +505,19 @@ body.signed-out #chat {
   text-overflow: ellipsis;
 }
 
-#chat-mode {
-  color: #8a8;
+#chat-header #chat-mode {
+  flex: none;
+  min-width: 0;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 13px;
+  background: #1d3a2a;
+  color: #8d8;
   font-size: 12px;
+}
+
+#chat-header #chat-mode[hidden] {
+  display: none;
 }
 
 #chat-log {
@@ -638,6 +717,12 @@ body.signed-out #chat {
 }
 
 /* Listening: red and pulsing, so an open microphone is never missed. */
+/* Whisper at work on what was said. */
+#chat-form #chat-mic.busy {
+  opacity: 0.5;
+  animation: working 0.6s ease-in-out infinite alternate;
+}
+
 #chat-form #chat-mic.on {
   background: #b33;
   animation: working 0.8s ease-in-out infinite alternate;

@@ -1,7 +1,7 @@
 // Touches to intentions. One finger: tap = click, long press = right click,
 // drag = pan the view (or, in drag mode, a mouse drag on the PC), double
-// tap = zoom fit <-> 100%. Two fingers: pinch = zoom, moving together =
-// scroll on the PC. Drag mode is a switch, not a gesture of its own, so a
+// tap = double click. Two fingers: pinch = zoom, moving together = scroll on
+// the PC. Drag mode is a switch, not a gesture of its own, so a
 // tap or a long press never turns into a drag by accident.
 //
 // A plain state machine with explicit timestamps and no DOM, so every

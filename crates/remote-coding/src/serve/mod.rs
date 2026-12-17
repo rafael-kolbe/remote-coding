@@ -50,9 +50,7 @@ use axum::{
 };
 use desktop::{Frame, ImageFormat, InputSink, ScaledView, ScreenSource, Size};
 use futures_util::{SinkExt as _, StreamExt as _, stream::SplitSink};
-use protocol::{
-    ChatEvent, ClaudeActivity, ClientMessage, EndReason, MAX_TEXT_CHARS, ServerMessage, Way, WayIn,
-};
+use protocol::{ChatEvent, ClaudeActivity, ClientMessage, EndReason, ServerMessage, Way, WayIn};
 use serde_json::json;
 use tokio::sync::{broadcast, mpsc, watch};
 use tower_http::services::ServeDir;
@@ -66,9 +64,10 @@ use chat::ChatHub;
 pub(crate) use guard::{AllowedHosts, Gate};
 use pacer::Pacer;
 
-/// The largest WebSocket message read from the phone: the longest text
-/// message, at four bytes a character, plus room for its JSON.
-const MAX_MESSAGE_BYTES: usize = MAX_TEXT_CHARS * 4 + 1024;
+/// The largest WebSocket message read from the phone: the longest
+/// recording to transcribe, in base64 (far more than the longest text, at
+/// four bytes a character), plus room for its JSON.
+const MAX_MESSAGE_BYTES: usize = chat::MAX_AUDIO_BASE64 + 1024;
 
 /// What the daemon needs from the desktop.
 #[derive(Clone)]

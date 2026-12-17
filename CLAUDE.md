@@ -32,7 +32,10 @@ PC; the toolbar stands on the right when the phone lies down. Phase 7
 (version 2.0.0) done: the chat in the app (any folder, live text, Markdown,
 permission requests, stop, the folder's conversations to continue, voice
 through Chrome's speech recognition); Remote Control optional and off by
-default.
+default. Version 2.1.0: double tap is a double click; the mode changes in an
+open chat; Whisper on the PC as the voice engine (an optional install
+step); the Claude account, its plan's usage (read again with ↻) and
+switching it, in the ⋯ menu.
 `README.md` is the GitHub front page: what it does, install, switch on.
 
 The hooks in `.claude/settings.json` run only when Claude Code is started in
@@ -76,7 +79,8 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | Sign-in HTTP API and its cookies | `crates/remote-coding/src/serve/api.rs` |
 | PWA: the line that says what Claude does on the PC (from the MCP's tool calls) | `web/src/activity.ts` |
 | PWA: the chat with Claude Code, its state from the events (tested) and its panel, folder and conversation pickers and permission cards | `web/src/chat.ts`, `web/src/chat-view.ts` |
-| PWA: dictation into the chat (the browser's speech recognition, one utterance at a time) | `web/src/voice.ts` |
+| PWA: dictation into the chat: the browser's speech recognition (one utterance at a time) or a recording for Whisper, and which engine is used | `web/src/voice.ts` |
+| Whisper on the PC (faster-whisper, GPU or CPU), run by the chat service | `scripts/whisper_worker.py` (its own venv, `make whisper-install`), faked in `scripts/tests/fake_whisper.py` |
 | PWA: Claude's Markdown read into plain data (drawn with text nodes only, in `chat-view.ts`) | `web/src/markdown.ts` |
 | The daemon's side of the chat: the phones' commands checked and passed to the chat service, its events back to every phone (or one), the chat so far for a phone that comes late | `crates/remote-coding/src/serve/chat.rs` |
 | The chat service on the PC, outside the container: Claude Code in stream-json in the chosen folder, permission requests to the phone, the folder list (inside home, no hidden ones), a folder's conversations and their past (read from Claude Code's files) | `scripts/chat.py` (a unix socket `chat.sock` in the data directory), tested in `scripts/tests/test_chat.py` with `scripts/tests/fake_claude.py` |
@@ -117,6 +121,7 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | `make online` / `make offline` | Switch on / off everything the phone reaches: the container (screen, desktop tools), the chat service, the phone's watcher, and Claude Code's Remote Control when switched on; `online` also tells when a newer release is out. Nothing starts at login. The domain also needs its tunnel (for the author, `make up-d` in `my-server`) |
 | `make service-install` / `make service-uninstall` / `make service-status` | Once: install the units `make online` starts (the chat service; the phone's watcher when adb is installed) / remove them (Remote Control too) / see them |
 | `make remote-control-on [WORKDIR=…]` / `make remote-control-off` | Optional: Claude Code's Remote Control as well, opening new sessions in `WORKDIR` (default `~`), started now and by every `make online` / stopped and removed (`make remote-control-install` only installs it) |
+| `make whisper-install` | Optional: Whisper for the chat's voice (a venv in `~/.local/share/remote-coding-whisper`, CUDA libraries when `nvidia-smi` works, then the model) |
 | `make cleanup-install` / `make cleanup-uninstall` | Switch on / remove the hourly deletion of the desktop tools' screenshots older than 24 hours (Claude Code keeps them in `~/.claude/projects/*/*/tool-results/`) |
 | `make devices` / `make revoke ID=…` | Paired phones / unpair one, dropping its connections at once |
 | `make control-off` / `make control-on` | Viewing only from the phone / control allowed again (starts on) |

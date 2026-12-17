@@ -142,3 +142,156 @@ export class Dictation {
     }
   }
 }
+
+// --- Whisper on the PC: record here, transcribe there ----------------------
+
+/** Which speech recognition the microphone uses. */
+export type Engine = "google" | "whisper";
+
+/** The engine in use: the one chosen, when it is there; with no choice yet,
+ * Whisper when the PC has it (the audio stays on the PC, and it knows the
+ * English words of a Portuguese sentence), else Google; `null` with none. */
+export function engineInUse(chosen: Engine | null, google: boolean, whisper: boolean): Engine | null {
+  const there = { google, whisper };
+  if (chosen !== null && there[chosen]) return chosen;
+  if (whisper) return "whisper";
+  return google ? "google" : null;
+}
+
+/** The longest recording the PC takes (the protocol's MAX_AUDIO_BYTES). */
+export const MAX_AUDIO_BYTES = 3 * 1024 * 1024;
+
+/** A recording stops by itself after this long, well within that size. */
+export const MAX_RECORDING_MS = 3 * 60 * 1000;
+
+/** Low bitrate: speech needs little, and the recording crosses the network. */
+const BITS_PER_SECOND = 32_000;
+
+/** Base64 for the protocol, in pieces: one call with every byte as an
+ * argument breaks the stack on long recordings. */
+export function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+/** The part of MediaRecorder used here. */
+export interface RecorderLike {
+  readonly mimeType: string;
+  ondataavailable: ((event: { data: Blob }) => void) | null;
+  onstop: (() => void) | null;
+  start(): void;
+  stop(): void;
+}
+
+export interface RecordingHooks {
+  /** Recording started or stopped. */
+  listening(on: boolean): void;
+  /** What was recorded, to send. */
+  recorded(audio: Blob, mime: string): void;
+  /** It could not record, said in Portuguese. */
+  failed(message: string): void;
+}
+
+export interface RecordingDevices {
+  /** The microphone (asks the person the first time). */
+  microphone(): Promise<MediaStream>;
+  recorder(stream: MediaStream): RecorderLike;
+}
+
+/** The browser's microphone and recorder, Opus where it can. */
+export function browserRecording(): RecordingDevices | null {
+  if (typeof MediaRecorder === "undefined" || navigator.mediaDevices === undefined) return null;
+  const mimeType = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"].find((type) =>
+    MediaRecorder.isTypeSupported(type),
+  );
+  return {
+    microphone: () => navigator.mediaDevices.getUserMedia({ audio: true }),
+    recorder: (stream) => {
+      const recorder = new MediaRecorder(stream, {
+        audioBitsPerSecond: BITS_PER_SECOND,
+        ...(mimeType === undefined ? {} : { mimeType }),
+      });
+      const like: RecorderLike = {
+        get mimeType() {
+          return recorder.mimeType;
+        },
+        ondataavailable: null,
+        onstop: null,
+        start: () => recorder.start(),
+        stop: () => recorder.stop(),
+      };
+      recorder.ondataavailable = (event) => like.ondataavailable?.({ data: event.data });
+      recorder.onstop = () => like.onstop?.();
+      return like;
+    },
+  };
+}
+
+/** One recording at a time, from the tap that starts it to the one that
+ * stops it (or `MAX_RECORDING_MS`). */
+export class Recording {
+  private recorder: RecorderLike | null = null;
+  private stream: MediaStream | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private starting = false;
+
+  constructor(
+    private readonly devices: RecordingDevices,
+    private readonly hooks: RecordingHooks,
+  ) {}
+
+  get active(): boolean {
+    return this.recorder !== null || this.starting;
+  }
+
+  async start(): Promise<void> {
+    if (this.active) return;
+    this.starting = true;
+    let stream: MediaStream;
+    try {
+      stream = await this.devices.microphone();
+    } catch {
+      this.starting = false;
+      this.hooks.failed("O navegador não deixou usar o microfone: permita nas configurações do site.");
+      return;
+    }
+    if (!this.starting) {
+      // Stopped while the browser asked for the microphone.
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
+    this.starting = false;
+    const recorder = this.devices.recorder(stream);
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (event) => chunks.push(event.data);
+    recorder.onstop = () => {
+      const audio = new Blob(chunks, { type: recorder.mimeType });
+      if (audio.size === 0) this.hooks.failed("Nada foi gravado.");
+      else if (audio.size > MAX_AUDIO_BYTES) this.hooks.failed("Gravação longa demais.");
+      else this.hooks.recorded(audio, recorder.mimeType);
+    };
+    this.recorder = recorder;
+    this.stream = stream;
+    recorder.start();
+    this.timer = setTimeout(() => this.stop(), MAX_RECORDING_MS);
+    this.hooks.listening(true);
+  }
+
+  /** Stops, and hands over what was recorded. */
+  stop(): void {
+    this.starting = false;
+    const recorder = this.recorder;
+    if (recorder === null) return;
+    this.recorder = null;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    // Said first: the recording comes after (at once, or a moment later).
+    this.hooks.listening(false);
+    recorder.stop();
+    for (const track of this.stream?.getTracks() ?? []) track.stop();
+    this.stream = null;
+  }
+}

@@ -40,6 +40,7 @@ DATA_DIR = Path.home() / ".local/share/remote-coding"
 UNIT_DIR = Path.home() / ".config/systemd/user"
 REMOTE_CONTROL_UNIT = UNIT_DIR / "claude-remote-control.service"
 CHAT_UNIT = UNIT_DIR / "remote-coding-chat.service"
+WHISPER_PYTHON = Path.home() / ".local/share/remote-coding-whisper/bin/python"
 CONTAINER = "remote-coding"
 
 # `env_file` with `required: false` in docker-compose.yml.
@@ -548,6 +549,31 @@ CLEANUP_STEP = Step(
 )
 
 
+def whisper_ready(system: System) -> bool:
+    return (
+        system.exists(WHISPER_PYTHON)
+        and system.run(str(WHISPER_PYTHON), "-c", "import faster_whisper")[0] == 0
+    )
+
+
+WHISPER_STEP = Step(
+    "Whisper (voz no PC)",
+    done=whisper_ready,
+    auto=lambda system: make(system, "whisper-install"),
+    intro="O 🎤 do chat entende a fala de dois jeitos: pelo reconhecimento do Chrome\n"
+    "(Google, nada a instalar; o áudio passa pelo Google) ou pelo Whisper, aqui no\n"
+    "PC (o áudio não sai daqui, e ele entende bem melhor termos em inglês no meio\n"
+    "do português). O Whisper usa a placa NVIDIA se houver; senão, o processador\n"
+    "(mais lento). Baixa ~1,5 GB (mais com placa NVIDIA), em\n"
+    "~/.local/share/remote-coding-whisper. Sem ele, o app usa o Google.",
+    consent="Instalar o Whisper?",
+    on_decline="skip",
+    later="Para instalar depois: make whisper-install.",
+    manual=f"""  Precisa do python3-venv (sudo apt install python3-venv). Na pasta {ROOT}:
+    make whisper-install""",
+)
+
+
 def totp_ready(system: System) -> bool:
     return system.exists(DATA_DIR / "totp.json")
 
@@ -786,7 +812,7 @@ def main(system: System) -> int:
         return 1
     # Without the tools no screenshot is ever taken: nothing to clean up.
     steps = [MCP_STEP, CLEANUP_STEP] if desktop == "with" else []
-    steps.append(TOTP_STEP)
+    steps += [WHISPER_STEP, TOTP_STEP]
     if android:
         steps += [PHONE_STEP, APP_STEP]
     for step in steps:

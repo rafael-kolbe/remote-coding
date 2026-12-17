@@ -19,9 +19,13 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// The longest text one [`ClientMessage::Text`] may carry, and the largest
-/// WebSocket message the server reads (with room for the JSON around it).
+/// The longest text one [`ClientMessage::Text`] or [`ChatCommand::Send`]
+/// may carry.
 pub const MAX_TEXT_CHARS: usize = 5000;
+
+/// The longest recording [`ChatCommand::Transcribe`] may carry, in bytes
+/// before base64: minutes of speech, compressed as phones record it.
+pub const MAX_AUDIO_BYTES: usize = 3 * 1024 * 1024;
 
 /// A message from the PWA.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -142,6 +146,36 @@ pub enum ChatCommand {
     },
     /// Stops the answer under way; the chat goes on.
     Interrupt,
+    /// Whether the PC can turn speech into text with Whisper. Answered with
+    /// [`ChatEvent::Voice`] to this phone only.
+    VoiceStatus,
+    /// Turns a recording into text with Whisper, on the PC (the audio stays
+    /// there). Answered with [`ChatEvent::Transcript`] to this phone only.
+    Transcribe {
+        /// The recording, base64; at most [`MAX_AUDIO_BYTES`] decoded.
+        audio: String,
+        /// Its type, as the phone recorded it (`audio/webm;codecs=opus`).
+        mime: String,
+    },
+    /// Which Claude account Claude Code uses on the PC. Answered with
+    /// [`ChatEvent::Account`] to this phone only.
+    Account,
+    /// Reads the plan's usage again, without a message to Claude (nothing
+    /// is spent). Every phone hears the new [`ChatEvent::Account`].
+    RefreshUsage,
+    /// Signs Claude Code on the PC in again, to another account: the sign-in
+    /// page opens in the PC's browser, finished there through the screen.
+    /// Every phone hears [`ChatEvent::Account`] when it starts and ends.
+    SwitchAccount {
+        /// The other account's e-mail, filled in on the sign-in page.
+        email: Option<String>,
+    },
+    /// Changes how much Claude may do without asking, in the chat open.
+    /// Answered by [`ChatEvent::Mode`] once Claude Code took it.
+    SetMode {
+        /// The new mode.
+        mode: ChatMode,
+    },
     /// Answers a permission request ([`ChatEvent::Permission`]).
     Answer {
         /// The request.
@@ -151,6 +185,16 @@ pub enum ChatCommand {
     },
     /// Ends the chat (the session stays on the PC, to be continued later).
     Close,
+}
+
+/// How much of one of the plan's usage windows is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UsageWindow {
+    /// Used, from 0 to 100.
+    pub percent: u8,
+    /// When the window starts over, in seconds since 1970 (UTC).
+    pub resets_at: u32,
 }
 
 /// One conversation kept on the PC, as the list to continue one shows it.
@@ -341,6 +385,39 @@ pub enum ChatEvent {
         request_id: String,
         /// Whether it was allowed.
         allowed: bool,
+    },
+    /// Whether Whisper can be used, answering [`ChatCommand::VoiceStatus`].
+    Voice {
+        /// Whether it can.
+        whisper: bool,
+        /// Where it runs ("GPU", "CPU"), or why it cannot, for the person.
+        detail: String,
+    },
+    /// The Claude account Claude Code uses on the PC, and how much of its
+    /// plan is used. Sent again to every phone when the usage changes.
+    Account {
+        /// Its e-mail; `None` when signed out or unknown.
+        email: Option<String>,
+        /// Its plan ("pro", "max"), when known.
+        plan: Option<String>,
+        /// Whether a sign-in is under way.
+        switching: bool,
+        /// The five-hour window, as of the chat's last answer.
+        five_hour: Option<UsageWindow>,
+        /// The weekly window, as of the chat's last answer.
+        seven_day: Option<UsageWindow>,
+        /// When the usage was read, in seconds since 1970 (UTC).
+        usage_at: Option<u32>,
+    },
+    /// What a recording said, answering [`ChatCommand::Transcribe`].
+    Transcript {
+        /// The text; empty when nothing was heard.
+        text: String,
+    },
+    /// The chat's permission mode changed (from any phone).
+    Mode {
+        /// The mode now.
+        mode: ChatMode,
     },
     /// Claude's turn ended: it waits for the next message.
     TurnEnd {

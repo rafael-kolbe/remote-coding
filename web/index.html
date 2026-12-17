@@ -44,7 +44,8 @@
         <button id="chat-sessions" type="button" title="Conversas desta pasta" aria-label="Conversas desta pasta">🕘</button>
         <div id="chat-title">
           <span id="chat-folder">Chat</span>
-          <span id="chat-mode"></span>
+          <!-- The open chat's mode: tap to switch between Ask and Auto. -->
+          <button id="chat-mode" type="button" title="Trocar o modo" aria-label="Trocar o modo" hidden></button>
         </div>
         <button id="chat-hide" type="button" title="Esconder o chat" aria-label="Esconder o chat">✕</button>
       </header>
@@ -78,6 +79,19 @@
           <a id="switch-way" role="menuitem" hidden></a>
           <!-- Hides the browser's bars; the installed app has none. -->
           <button id="full" type="button" role="menuitem">Tela cheia</button>
+          <!-- The chat's microphone: Whisper on the PC or Google (chat-view.ts). -->
+          <div id="voice-engines" role="group" aria-label="Voz do microfone">
+            <span>Voz</span>
+            <button id="voice-whisper" type="button" role="menuitemradio" aria-checked="false" disabled>Whisper</button>
+            <button id="voice-google" type="button" role="menuitemradio" aria-checked="false">Google</button>
+          </div>
+          <p id="voice-detail" class="menu-note"></p>
+          <!-- The PC's Claude Code account; the app's own sign-in is apart. -->
+          <button id="claude-account" type="button" role="menuitem">Trocar conta do Claude</button>
+          <div id="claude-usage">
+            <p id="claude-account-detail" class="menu-note"></p>
+            <button id="claude-usage-refresh" type="button" title="Atualizar o uso" aria-label="Atualizar o uso do plano">↻</button>
+          </div>
           <button id="logout" type="button" role="menuitem">Sair</button>
         </div>
       </div>
@@ -90,7 +104,6 @@
       </button>
       <button id="chat-button" type="button" title="Chat com o Claude" aria-label="Chat com o Claude" aria-pressed="false">💬</button>
       <button id="kbd" type="button" title="Teclado">⌨</button>
-      <button id="dbl" type="button" title="Próximo toque é clique duplo">2×</button>
       <button id="esc" type="button" title="Esc">Esc</button>
       <button id="super" type="button" title="Tecla Super">❖</button>
       <button id="fit" type="button" title="Tela inteira" aria-label="Tela inteira">

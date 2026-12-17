@@ -1,5 +1,17 @@
-import { describe, expect, it } from "vitest";
-import { Dictation, type Recognition, type RecognitionResultEvent, joinSpoken, transcript } from "./voice";
+import { describe, expect, it, vi } from "vitest";
+import {
+  Dictation,
+  MAX_AUDIO_BYTES,
+  MAX_RECORDING_MS,
+  type Recognition,
+  type RecognitionResultEvent,
+  type RecorderLike,
+  Recording,
+  engineInUse,
+  joinSpoken,
+  toBase64,
+  transcript,
+} from "./voice";
 
 class FakeRecognition implements Recognition {
   lang = "";
@@ -147,5 +159,98 @@ describe("Dictation", () => {
     dictation.start();
     expect(dictation.active).toBe(false);
     expect(events).toEqual(["on", "off", "failed: Não consegui ligar o microfone."]);
+  });
+});
+
+describe("engineInUse", () => {
+  it("is Whisper when the PC has it and nothing else was chosen", () => {
+    expect(engineInUse(null, true, true)).toBe("whisper");
+    expect(engineInUse(null, true, false)).toBe("google");
+    expect(engineInUse(null, false, false)).toBeNull();
+  });
+
+  it("is the one chosen while it is there, else the other", () => {
+    expect(engineInUse("google", true, true)).toBe("google");
+    expect(engineInUse("whisper", true, false)).toBe("google");
+    expect(engineInUse("google", false, true)).toBe("whisper");
+  });
+});
+
+describe("toBase64", () => {
+  it("encodes long recordings in pieces", () => {
+    const bytes = new Uint8Array(100_000).map((_, i) => i % 256);
+    expect(atob(toBase64(bytes)).length).toBe(100_000);
+    expect(toBase64(new Uint8Array([104, 105]))).toBe("aGk=");
+  });
+});
+
+class FakeRecorder implements RecorderLike {
+  mimeType = "audio/webm;codecs=opus";
+  ondataavailable: ((event: { data: Blob }) => void) | null = null;
+  onstop: (() => void) | null = null;
+  started = false;
+  constructor(private readonly bytes: number) {}
+  start(): void {
+    this.started = true;
+  }
+  stop(): void {
+    this.ondataavailable?.({ data: new Blob([new Uint8Array(this.bytes)]) });
+    this.onstop?.();
+  }
+}
+
+function recordingSetup(bytes = 1000, refused = false) {
+  const events: string[] = [];
+  const tracks = { stopped: 0 };
+  const stream = { getTracks: () => [{ stop: () => (tracks.stopped += 1) }] } as unknown as MediaStream;
+  let made: FakeRecorder | null = null;
+  const recording = new Recording(
+    {
+      microphone: () => (refused ? Promise.reject(new Error("denied")) : Promise.resolve(stream)),
+      recorder: () => (made = new FakeRecorder(bytes)),
+    },
+    {
+      listening: (on) => events.push(on ? "on" : "off"),
+      recorded: (audio, mime) => events.push(`recorded ${String(audio.size)} ${mime}`),
+      failed: (message) => events.push(`failed: ${message}`),
+    },
+  );
+  return { recording, events, tracks, made: () => made };
+}
+
+describe("Recording", () => {
+  it("records until stopped, then hands the audio over and frees the microphone", async () => {
+    const { recording, events, tracks, made } = recordingSetup();
+    await recording.start();
+    expect(made()?.started).toBe(true);
+    expect(recording.active).toBe(true);
+    recording.stop();
+    expect(events).toEqual(["on", "off", "recorded 1000 audio/webm;codecs=opus"]);
+    expect(tracks.stopped).toBe(1);
+    expect(recording.active).toBe(false);
+  });
+
+  it("stops by itself after the longest recording", async () => {
+    vi.useFakeTimers();
+    const { recording, events } = recordingSetup();
+    await recording.start();
+    vi.advanceTimersByTime(MAX_RECORDING_MS);
+    expect(events).toContain("off");
+    vi.useRealTimers();
+  });
+
+  it("says so when the microphone is refused, or the recording is empty or too long", async () => {
+    const refused = recordingSetup(1000, true);
+    await refused.recording.start();
+    expect(refused.events).toEqual(["failed: O navegador não deixou usar o microfone: permita nas configurações do site."]);
+    for (const [bytes, message] of [
+      [0, "failed: Nada foi gravado."],
+      [MAX_AUDIO_BYTES + 1, "failed: Gravação longa demais."],
+    ] as const) {
+      const { recording, events } = recordingSetup(bytes);
+      await recording.start();
+      recording.stop();
+      expect(events[2]).toBe(message);
+    }
   });
 });

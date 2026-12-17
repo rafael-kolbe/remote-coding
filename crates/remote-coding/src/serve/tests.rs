@@ -962,6 +962,42 @@ async fn without_the_service_the_phone_is_told_how_to_start_it() {
 }
 
 #[tokio::test]
+async fn without_the_service_whisper_is_only_unavailable() {
+    let mut daemon = Daemon::start(320, 240).await;
+    daemon.start_chat_link();
+    let mut phone = daemon.connect().await;
+    send(
+        &mut phone,
+        json!({"type": "chat", "command": {"op": "voice_status"}}),
+    )
+    .await;
+    let ChatEvent::Voice { whisper, detail } = next_chat(&mut phone).await else {
+        panic!("not a voice status");
+    };
+    assert!(!whisper);
+    assert!(detail.contains("make online"), "{detail}");
+}
+
+#[tokio::test]
+async fn a_recording_larger_than_any_text_reaches_the_service() {
+    let mut daemon = Daemon::start(320, 240).await;
+    let mut service = daemon.chat_service().await;
+    let mut phone = daemon.connect().await;
+    let audio = "A".repeat(200_000);
+    send(
+        &mut phone,
+        json!({"type": "chat", "command": {"op": "transcribe", "audio": audio, "mime": "audio/webm"}}),
+    )
+    .await;
+    let command = service.command().await;
+    assert_eq!(command["command"]["op"], "transcribe");
+    assert_eq!(
+        command["command"]["audio"].as_str().map(str::len),
+        Some(200_000)
+    );
+}
+
+#[tokio::test]
 async fn a_chat_ends_when_the_service_stops() {
     let mut daemon = Daemon::start(320, 240).await;
     let mut service = daemon.chat_service().await;
