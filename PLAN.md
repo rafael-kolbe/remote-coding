@@ -8,7 +8,7 @@ O PC faz tudo; o celular é só controle remoto. A conta do Claude existe só no
 PC.
 
 > Este arquivo é a fonte da verdade do design. Decisões e o porquê delas:
-> seção [Decisões](#decisões) (e `docs/decisions/` quando houver código).
+> seção [Decisões](#decisões) (e um ADR em `docs/decisions/` quando uma decisão precisar de mais que uma linha).
 > Como trabalhar no repositório: `CLAUDE.md`.
 
 ## Abordagem: híbrida
@@ -162,12 +162,13 @@ Segredos (TOTP, hashes de token, chave de sessão) em
 
 Cada fase termina com tudo testado, documentado e `make check` verde.
 
-### Fase 0 — Fundação
-- Workspace Rust (`crates/protocol`, `crates/desktop`, `crates/remote-coding`),
-  lints iguais aos do rpg (clippy `all` + `pedantic`, `missing_docs`, `unsafe`
-  proibido), `Makefile` com `make check`.
+### Fase 0 — Fundação ✅
+- Workspace Rust (`crates/remote-coding`; os outros crates nascem nas suas
+  fases), lints iguais aos do rpg (clippy `all` + `pedantic`, `missing_docs`,
+  `unsafe` proibido), `Makefile` com `make check`.
 - Regra de comentários no commit: `scripts/stale-comments.py` (adaptado do rpg,
-  com `--staged`) e hooks (ver `CLAUDE.md`, "Comments").
+  com `--staged`), hook do Claude Code que segura o commit até a revisão, hook
+  de git para commits à mão (ver `CLAUDE.md`, "Comments").
 
 ### Fase 1 — MCP de desktop
 - `crates/desktop` (X11 + fakes) e `remote-coding mcp` com as ferramentas.

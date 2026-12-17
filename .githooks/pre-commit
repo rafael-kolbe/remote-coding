@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Commits made by hand: print the comments whose code this commit changes
+# while they stay as they were, to read before the commit is final
+# (CLAUDE.md, "Comments"). A reminder, never a block: `git commit --amend`
+# fixes a comment found stale afterwards. Enabled by `make setup`.
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)"
+./scripts/stale-comments.py --staged
