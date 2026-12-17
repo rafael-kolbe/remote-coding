@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   type ChatState,
-  accountLines,
+  accountView,
+  modelLabel,
   applyEvent,
   folderName,
   initialChat,
@@ -114,7 +115,20 @@ describe("sessionDate", () => {
   });
 });
 
-describe("accountLines", () => {
+describe("modelLabel", () => {
+  it("names the model with its version, and the default in Portuguese", () => {
+    expect(modelLabel({ value: "opus", name: "Opus", description: "Opus 5.5 · For complex work" })).toBe(
+      "Opus · Opus 5.5",
+    );
+    expect(
+      modelLabel({ value: "default", name: "Default (recommended)", description: "Opus 5.5 · For everyday tasks" }),
+    ).toBe("Padrão · Opus 5.5");
+    expect(modelLabel({ value: "x", name: "X", description: "" })).toBe("X");
+    expect(modelLabel({ value: "x", name: "X 1", description: "X 1" })).toBe("X 1");
+  });
+});
+
+describe("accountView", () => {
   const at = (day: number, hour: number, minute = 0): number => new Date(2026, 11, day, hour, minute).getTime() / 1000;
   const now = new Date(2026, 11, 17, 14, 0);
   const account = {
@@ -128,21 +142,27 @@ describe("accountLines", () => {
   };
 
   it("shows the account, each window with its reset, and when it was read", () => {
-    expect(accountLines(account, now)).toEqual([
-      "Claude: me@x.com · pro",
-      "5 h: 79% usado · renova 16:30",
-      "Semana: 33% usado · renova sex 21:00",
-      "(uso lido: 13:55)",
-    ]);
+    expect(accountView(account, now)).toEqual({
+      title: "me@x.com",
+      plan: "pro",
+      bars: [
+        { label: "Sessão (5 h)", percent: 79, resets: "renova 16:30" },
+        { label: "Semana", percent: 33, resets: "renova sex 21:00" },
+      ],
+      note: "Uso lido: 13:55",
+    });
   });
 
   it("says when there is no usage yet, a sign-in under way, or no account", () => {
     const fresh = { ...account, five_hour: null, seven_day: null, usage_at: null };
-    expect(accountLines(fresh, now)).toEqual(["Claude: me@x.com · pro", "Uso do plano: toque em ↻."]);
-    expect(accountLines({ ...account, switching: true }, now)).toEqual([
-      "Login em andamento: termine no navegador do PC.",
-    ]);
-    expect(accountLines({ ...fresh, email: null }, now)[0]).toMatch(/desconhecida/);
+    expect(accountView(fresh, now)).toEqual({
+      title: "me@x.com",
+      plan: "pro",
+      bars: [],
+      note: "Toque em atualizar para ler o uso do plano.",
+    });
+    expect(accountView({ ...account, switching: true }, now)).toMatchObject({ title: "Login em andamento", bars: [] });
+    expect(accountView({ ...fresh, email: null }, now)).toMatchObject({ title: "Conta desconhecida", plan: null });
   });
 
   it("gives the reset's weekday only when it is not today", () => {

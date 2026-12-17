@@ -211,6 +211,7 @@ function recordingSetup(bytes = 1000, refused = false) {
     },
     {
       listening: (on) => events.push(on ? "on" : "off"),
+      heard: (heard) => events.push(heard === stream ? "heard" : "heard another"),
       recorded: (audio, mime) => events.push(`recorded ${String(audio.size)} ${mime}`),
       failed: (message) => events.push(`failed: ${message}`),
     },
@@ -225,7 +226,29 @@ describe("Recording", () => {
     expect(made()?.started).toBe(true);
     expect(recording.active).toBe(true);
     recording.stop();
-    expect(events).toEqual(["on", "off", "recorded 1000 audio/webm;codecs=opus"]);
+    expect(events).toEqual(["on", "heard", "off", "recorded 1000 audio/webm;codecs=opus"]);
+    expect(tracks.stopped).toBe(1);
+    expect(recording.active).toBe(false);
+  });
+
+  it("throws the audio away when cancelled, freeing the microphone, and records again after", async () => {
+    const { recording, events, tracks } = recordingSetup();
+    await recording.start();
+    recording.cancel();
+    expect(events).toEqual(["on", "heard", "off"]);
+    expect(tracks.stopped).toBe(1);
+    expect(recording.active).toBe(false);
+    await recording.start();
+    recording.stop();
+    expect(events.at(-1)).toBe("recorded 1000 audio/webm;codecs=opus");
+  });
+
+  it("cancels a start still waiting for the microphone", async () => {
+    const { recording, events, tracks } = recordingSetup();
+    const started = recording.start();
+    recording.cancel();
+    await started;
+    expect(events).toEqual([]);
     expect(tracks.stopped).toBe(1);
     expect(recording.active).toBe(false);
   });
@@ -250,7 +273,7 @@ describe("Recording", () => {
       const { recording, events } = recordingSetup(bytes);
       await recording.start();
       recording.stop();
-      expect(events[2]).toBe(message);
+      expect(events[3]).toBe(message);
     }
   });
 });

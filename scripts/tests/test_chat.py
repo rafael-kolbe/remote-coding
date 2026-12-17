@@ -183,6 +183,28 @@ class UsageTest(unittest.TestCase):
         self.assertIsNone(chat.usage_from_report({"rate_limits_available": True, "rate_limits": {}}))
 
 
+class ModelTest(unittest.TestCase):
+    def test_a_kept_model_that_is_not_a_plain_name_is_not_used(self):
+        with tempfile.TemporaryDirectory() as data:
+            self.assertEqual(chat.read_model(Path(data)), "default")
+            (Path(data) / "chat-model").write_text("--dangerously-skip-permissions\n")
+            self.assertEqual(chat.read_model(Path(data)), "default")
+            chat.write_model(Path(data), "opus")
+            self.assertEqual(chat.read_model(Path(data)), "opus")
+        self.assertEqual(chat.read_model(None), "default")
+
+    def test_the_command_line_names_the_model_only_when_chosen(self):
+        self.assertNotIn("--model", chat.claude_command("claude", "ask", None))
+        command = chat.claude_command("claude", "ask", None, "opus")
+        self.assertEqual(command[command.index("--model") + 1], "opus")
+
+    def test_models_from_a_strange_answer(self):
+        self.assertEqual(chat.models_from(None), [])
+        self.assertEqual(chat.models_from({"models": "x"}), [])
+        self.assertEqual(chat.models_from({"models": [{"value": "opus"}, 3]}),
+                         [{"value": "opus", "name": "opus", "description": ""}])
+
+
 class WhisperTest(unittest.IsolatedAsyncioTestCase):
     async def test_not_installed_says_how_to_install(self):
         whisper = chat.Whisper(Path("/nonexistent/bin/python"), FAKE_WHISPER)
@@ -275,6 +297,7 @@ class ServiceTest(Home, unittest.IsolatedAsyncioTestCase):
         self.service = chat.Service(
             str(FAKE_CLAUDE), self.home, answer_within=0.5, projects=self.projects,
             whisper=chat.Whisper(Path(sys.executable), FAKE_WHISPER),
+            data=Path(self.temp.name),
         )
         self.server = asyncio.create_task(chat.serve(self.service, self.socket, signals=False))
         for _ in range(100):
@@ -445,6 +468,48 @@ class ServiceTest(Home, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(routed, {"to": None, "event": {"kind": "mode", "mode": "auto"}}, "every phone hears of it")
         await self.command({"op": "set_mode", "mode": "plan"}, sender=3)
         self.assertEqual((await self.event())["event"]["kind"], "error")
+
+    async def test_the_models_claude_code_offers_go_to_the_asking_phone(self):
+        await self.command({"op": "models"}, sender=3)
+        self.assertEqual(await asyncio.wait_for(self.event(), 10), {"to": 3, "event": {
+            "kind": "models", "current": "default", "models": [
+                {"value": "default", "name": "Default (recommended)", "description": "Opus 5.5 · For complex work"},
+                {"value": "sonnet", "name": "Sonnet", "description": "Sonnet 5.5 · Efficient"},
+            ]}}, "a name that would read as an option is left out")
+        started = await self.started()
+        self.assertNotIn("--model", started["args"])
+        self.assertFalse(Path(started["cwd"]).exists(), "asked in a folder of its own, gone after")
+
+    async def test_the_model_chosen_switches_the_chat_open_and_the_next_ones(self):
+        await self.open()
+        await self.command({"op": "set_model", "model": "sonnet"}, sender=3)
+        routed = await asyncio.wait_for(self.event(), 10)
+        self.assertIsNone(routed["to"], "every phone hears of it")
+        self.assertEqual(routed["event"]["current"], "sonnet")
+        for _ in range(500):
+            if '"set_model": "sonnet"' in self.log.read_text():
+                break
+            await asyncio.sleep(0.01)
+        self.assertIn('"set_model": "sonnet"', self.log.read_text(), "the chat open switched")
+        kept = Path(self.temp.name) / "chat-model"
+        self.assertEqual(kept.read_text().strip(), "sonnet")
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(chat.Service("claude", self.home, data=Path(self.temp.name)).model, "sonnet",
+                         "a restart keeps it")
+        await self.command({"op": "close"})
+        await self.events_until("closed")
+        self.log.unlink()
+        await self.open()
+        args = (await self.started())["args"]
+        self.assertEqual(args[args.index("--model") + 1], "sonnet")
+
+    async def test_a_model_claude_code_does_not_offer_is_refused(self):
+        for model in ("fable", "--bad"):
+            await self.command({"op": "set_model", "model": model}, sender=3)
+            routed = await asyncio.wait_for(self.event(), 10)
+            self.assertEqual((routed["to"], routed["event"]["kind"]), (3, "error"))
+        self.assertEqual(self.service.model, "default")
+        self.assertFalse((Path(self.temp.name) / "chat-model").exists())
 
     async def test_resuming_shows_where_the_conversation_stopped(self):
         write_session(self.projects, self.home / "projetos/alpha", "abc-123",

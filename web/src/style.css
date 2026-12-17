@@ -70,7 +70,6 @@ body {
   bottom: calc(8px + env(safe-area-inset-bottom, 0));
   display: flex;
   gap: 4px;
-  opacity: 0.85;
 }
 
 /* While typing, the text sits just above the keyboard, at the canvas's
@@ -82,22 +81,24 @@ body.typing #toolbar {
 
 /* 40 wide: the buttons fit a 360-pixel-wide phone in one row; 44
    high, a finger's size. */
-#toolbar button {
+/* The toolbar's own buttons, not the menu's: see-through a little, over
+   the screen; the menu stays solid. */
+#toolbar > button,
+#menu-button {
+  opacity: 0.85;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   min-width: 40px;
   height: 44px;
+  padding: 0;
   border: 0;
   border-radius: 10px;
   background: #222;
   color: #eee;
-  font-size: 18px;
 }
 
-#toolbar button svg {
-  display: block;
-  margin: auto;
-}
-
-#toolbar button.on {
+#toolbar > button.on {
   background: #2a6;
 }
 
@@ -146,16 +147,20 @@ body.typing #activity {
    and Claude's line sits at the bottom, beside it. While typing it stays a
    row at the top, above the keyboard. */
 @media (orientation: landscape) {
+  /* Centred by margins, not a transform: a transformed toolbar would hold
+     the menu's fixed card inside it instead of the window. */
   body:not(.typing) #toolbar {
-    top: 50%;
+    top: 0;
     right: calc(8px + env(safe-area-inset-right, 0));
-    bottom: auto;
-    transform: translateY(-50%);
+    bottom: 0;
+    height: fit-content;
+    margin: auto 0;
     flex-direction: column;
     gap: 4px;
   }
 
-  body:not(.typing) #toolbar button {
+  body:not(.typing) #toolbar > button,
+  body:not(.typing) #menu-button {
     height: 40px;
   }
 
@@ -165,12 +170,24 @@ body.typing #activity {
     max-width: calc(100vw - 72px);
   }
 
-  /* The menu button is at the top of the column: open the menu to its left. */
+  /* Lying down there is no height for a sheet: a card beside the column,
+     as tall as the window allows, scrolling the rest (Sair at its end). */
   body:not(.typing) #menu {
-    top: 0;
-    right: calc(100% + 6px);
+    position: fixed;
+    top: calc(8px + env(safe-area-inset-top, 0px));
+    right: calc(56px + env(safe-area-inset-right, 0px));
     bottom: auto;
     left: auto;
+    width: 300px;
+    max-height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    padding: 0;
+    border-bottom: 1px solid #2a2a2a;
+    border-radius: 14px;
+    box-shadow: 0 12px 32px #000c;
+  }
+
+  body:not(.typing) #menu::before {
+    display: none;
   }
 
   #toast {
@@ -254,7 +271,8 @@ body.typing #activity {
 body.signed-out #toolbar,
 body.signed-out #activity,
 body.signed-out #status,
-body.signed-out #view-only {
+body.signed-out #view-only,
+body.signed-out #menu-backdrop {
   display: none;
 }
 
@@ -262,104 +280,201 @@ body.signed-out #view-only {
   position: relative;
 }
 
+/* The menu: a sheet from the bottom edge standing up (above the toolbar
+   it would not fit with the chat open), in sections, each row an icon and
+   its words, the same surfaces and green as the chat. The page around it
+   dims (#menu-backdrop). */
 #menu {
-  position: absolute;
-  bottom: calc(100% + 6px);
+  position: fixed;
   left: 0;
-  padding: 4px;
-  border-radius: 10px;
-  background: #222;
-  box-shadow: 0 4px 16px #000a;
+  right: 0;
+  bottom: var(--keyboard, 0px);
+  z-index: 10;
+  max-width: 480px;
+  max-height: calc(var(--free-height, 100dvh) * 0.85);
+  margin: 0 auto;
+  /* The sheet meets the phone's sides: clear of a camera cut into one. */
+  padding: 6px env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  overflow-y: auto;
+  /* Held and dragged, only its own list scrolls (when it is longer than
+     the room): no bounce, no page moving under it, no text selected. */
+  overscroll-behavior: none;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  border: 1px solid #2a2a2a;
+  border-bottom: 0;
+  border-radius: 18px 18px 0 0;
+  background: #161616;
+  text-align: left;
 }
 
-/* The toolbar moves to the top while typing: open the menu downwards. */
-body.typing #menu {
-  top: calc(100% + 6px);
-  bottom: auto;
+/* One inset for everything in a section, the same on both sides: the
+   blocks inside add none of their own, so their edges line up. */
+.menu-section {
+  padding-left: 16px;
+  padding-right: 16px;
 }
 
-#menu[hidden] {
+#menu-backdrop {
+  position: fixed;
+  inset: 0;
+  background: #0009;
+  touch-action: none;
+}
+
+#menu-backdrop[hidden] {
   display: none;
 }
 
-#menu button {
+/* The sheet's handle. */
+#menu::before {
+  content: "";
   display: block;
-  width: 100%;
-  min-width: 96px;
-  margin: 2px 0;
-  padding: 0 12px;
-  font-size: 16px;
-  white-space: nowrap;
+  width: 36px;
+  height: 4px;
+  margin: 2px auto 4px;
+  border-radius: 2px;
+  background: #3a3a3a;
 }
 
-#menu #logout {
-  background: #522;
-}
-
-#menu button[hidden] {
+#menu[hidden],
+#menu [hidden] {
   display: none;
 }
 
-/* Voz: Whisper | Google, side by side; the one in use lit, one that is
-   not there grey. */
-#voice-engines {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 4px 0 12px;
+.menu-section {
+  padding-top: 8px;
+  padding-bottom: 8px;
 }
 
-#voice-engines span {
-  flex: none;
-  margin-right: 4px;
+.menu-section + .menu-section {
+  border-top: 1px solid #262626;
 }
 
-#menu #voice-engines button {
-  flex: 1;
-  min-width: 0;
-  padding: 0 8px;
-}
-
-#menu #voice-engines button.on {
-  background: #2a6;
-}
-
-#menu #voice-engines button:disabled {
-  color: #666;
-  background: #1a1a1a;
+.menu-label {
+  padding: 2px 0 8px;
+  color: #888;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
 .menu-note {
-  max-width: 240px;
-  margin: 0 12px 6px;
-  color: #999;
+  margin: 6px 0 0;
+  color: #888;
   font-size: 12px;
-  white-space: normal;
+  line-height: 1.35;
 }
 
 .menu-note:empty {
   display: none;
 }
 
-/* The account and its usage, with ↻ beside them. */
-#claude-usage {
+/* A row: icon, words; the whole width is the target. Its pressed
+   background reaches past the section's inset, its icon and words do not. */
+#menu .menu-item {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
+  gap: 12px;
+  width: calc(100% + 16px);
+  height: 44px;
+  margin: 0 -8px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: #eee;
+  font: 15px system-ui, sans-serif;
+  text-align: left;
+  text-decoration: none;
+  white-space: nowrap;
 }
 
-#claude-usage .menu-note {
+#menu .menu-item svg {
+  flex: none;
+  color: #aaa;
+}
+
+#menu .menu-item:active {
+  background: #262626;
+}
+
+#menu .menu-item:disabled {
+  color: #666;
+}
+
+#menu .menu-item.danger,
+#menu .menu-item.danger svg {
+  color: #f07167;
+}
+
+/* The account: who, the plan, and the button that reads the usage again. */
+.menu-account {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+}
+
+.menu-account .avatar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #1d3a2a;
+  color: #7d7;
+}
+
+.menu-account .who {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+#account-title {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #262626;
+  color: #bbb;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 #menu #claude-usage-refresh {
   flex: none;
-  width: 40px;
-  min-width: 0;
-  margin: 0 4px 6px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
   padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #222;
+  color: #bbb;
 }
 
-#menu #claude-usage-refresh.busy {
+#menu #claude-usage-refresh.busy svg {
   animation: spin 1s linear infinite;
 }
 
@@ -369,16 +484,125 @@ body.typing #menu {
   }
 }
 
-#drag-mode .drag-icon,
-#drag-mode.on .pan-icon {
+/* A usage window: its name and percent, a bar, when it starts over. */
+#usage-bars:not(:empty) {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 0 2px;
+}
+
+.usage-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  color: #ccc;
+}
+
+.usage-track {
+  height: 6px;
+  margin: 5px 0 3px;
+  border-radius: 3px;
+  background: #262626;
+  overflow: hidden;
+}
+
+.usage-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: #2a6;
+}
+
+.usage-fill.high {
+  background: #d9a23a;
+}
+
+.usage-fill.full {
+  background: #e5534b;
+}
+
+.usage small {
+  color: #888;
+  font-size: 11px;
+}
+
+#menu #claude-account {
+  margin-top: 0;
+}
+
+/* Modelo: the row's words on the left, the model chosen on the right; the
+   phone's own picker opens on a tap anywhere on it. */
+#menu .menu-select {
+  position: relative;
+  margin-top: 6px;
+}
+
+#menu .menu-select span {
+  flex: 1;
+}
+
+#claude-model {
+  max-width: 60%;
+  padding: 0 18px 0 0;
+  border: 0;
+  background: none;
+  color: #bbb;
+  font: 14px system-ui, sans-serif;
+  text-align: right;
+  text-overflow: ellipsis;
+  appearance: none;
+}
+
+#claude-model:disabled {
+  color: #666;
+}
+
+#menu .menu-select .icon-chevron-down {
+  position: absolute;
+  right: 8px;
+  pointer-events: none;
+}
+
+/* Voz: Whisper | Google, one control in two halves; the one in use lit,
+   one that is not there grey. */
+.segmented {
+  display: flex;
+  padding: 3px;
+  border-radius: 10px;
+  background: #0d0d0d;
+  border: 1px solid #262626;
+}
+
+#menu .segmented button {
+  flex: 1;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: #bbb;
+  font: 14px system-ui, sans-serif;
+}
+
+#menu .segmented button.on {
+  background: #2a6;
+  color: #fff;
+  font-weight: 600;
+}
+
+#menu .segmented button:disabled {
+  color: #555;
+}
+
+/* The finger's mode: the hand moves the view, the pointer drags on the PC. */
+#drag-mode .icon-mouse-pointer,
+#drag-mode.on .icon-hand {
   display: none;
 }
 
-#drag-mode.on .drag-icon {
+#drag-mode.on .icon-mouse-pointer {
   display: block;
 }
 
-#menu a,
 #auth-switch-way {
   display: block;
   padding: 10px 12px;
@@ -387,7 +611,6 @@ body.typing #menu {
   white-space: nowrap;
 }
 
-#menu a[hidden],
 #auth-switch-way[hidden] {
   display: none;
 }
@@ -412,6 +635,10 @@ body.typing #menu {
   height: calc(var(--free-height) * 0.5);
   display: flex;
   flex-direction: column;
+  /* A margin at the sides, wider where a camera is cut into the screen:
+     the text never runs under it. */
+  padding: 0 max(6px, env(safe-area-inset-right, 0px)) 0 max(6px, env(safe-area-inset-left, 0px));
+  box-sizing: border-box;
   background: #111;
   border-top: 1px solid #333;
 }
@@ -443,6 +670,8 @@ body.chatting:not(.typing) #activity {
     height: auto;
     border-top: 0;
     border-right: 1px solid #333;
+    /* Its right edge meets the screen, not the phone's side. */
+    padding-right: 6px;
   }
 
   body.chatting #screen {
@@ -452,7 +681,7 @@ body.chatting:not(.typing) #activity {
   }
 
   body.chatting:not(.typing) #toolbar {
-    bottom: auto;
+    bottom: 0;
   }
 
   /* Centred over the screen, not over the chat beside it. */
@@ -478,15 +707,28 @@ body.signed-out #chat {
   border-bottom: 1px solid #222;
 }
 
-#chat-header button,
-#chat-form button {
-  min-width: 40px;
+/* A button that is only an icon, in the chat's header and form. */
+#chat .icon-button {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
   height: 40px;
+  padding: 0;
   border: 0;
   border-radius: 10px;
   background: #222;
   color: #eee;
-  font-size: 18px;
+}
+
+#chat-header .icon-button {
+  background: none;
+  color: #bbb;
+}
+
+#chat .icon-button:disabled {
+  opacity: 0.5;
 }
 
 #chat-title {
@@ -505,18 +747,37 @@ body.signed-out #chat {
   text-overflow: ellipsis;
 }
 
-#chat-header #chat-mode {
+/* The mode chip: Ask green with a shield, Auto amber with a bolt (it acts
+   without asking). */
+#chat-mode {
   flex: none;
-  min-width: 0;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 13px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px 0 7px;
+  border: 0;
+  border-radius: 12px;
   background: #1d3a2a;
-  color: #8d8;
-  font-size: 12px;
+  color: #7d7;
+  font: 600 12px system-ui, sans-serif;
 }
 
-#chat-header #chat-mode[hidden] {
+#chat-mode.auto {
+  background: #3a2f12;
+  color: #f0b94a;
+}
+
+#chat-mode .icon-zap,
+#chat-mode.auto .icon-shield-check {
+  display: none;
+}
+
+#chat-mode.auto .icon-zap {
+  display: block;
+}
+
+#chat-mode[hidden] {
   display: none;
 }
 
@@ -643,6 +904,12 @@ body.signed-out #chat {
   font-size: 12px;
 }
 
+/* The tool's wrench, on the text's line. */
+.entry.tool svg {
+  margin-right: 5px;
+  vertical-align: -2px;
+}
+
 .entry.note.error {
   color: #f88;
 }
@@ -681,6 +948,9 @@ body.signed-out #chat {
 }
 
 .entry.permission .answered {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   margin: 0;
   color: #bbb;
   font-size: 13px;
@@ -709,23 +979,95 @@ body.signed-out #chat {
 }
 
 #chat-form #chat-send {
+  border-radius: 50%;
   background: #2a6;
+  color: #fff;
 }
 
+/* Claude at work: a spinner where the send button was; a tap stops it. */
 #chat-form #chat-stop {
-  background: #733;
+  border-radius: 50%;
+  background: #222;
+  color: #2a6;
 }
 
-/* Listening: red and pulsing, so an open microphone is never missed. */
-/* Whisper at work on what was said. */
-#chat-form #chat-mic.busy {
-  opacity: 0.5;
-  animation: working 0.6s ease-in-out infinite alternate;
+#chat-stop svg {
+  animation: spin 0.9s linear infinite;
 }
 
+/* Google listening: red and pulsing, so an open microphone is never
+   missed (its words appear in the box as they are said). */
 #chat-form #chat-mic.on {
   background: #b33;
   animation: working 0.8s ease-in-out infinite alternate;
+}
+
+/* A recording for Whisper: the bar takes the box's place, and the buttons
+   that act on the box step aside. */
+#chat-form.recording #chat-input,
+#chat-form.recording #chat-mic,
+#chat-form.recording #chat-send,
+#chat-form.recording #chat-stop,
+#chat-form.transcribing #chat-input,
+#chat-form.transcribing #chat-mic,
+#chat-form.transcribing #chat-send,
+#chat-form.transcribing #chat-stop {
+  display: none;
+}
+
+#chat-voice {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+}
+
+#voice-wave {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  color: #eee;
+}
+
+/* Still while the PC transcribes: the drawn bars fade (a colour change
+   would not reach pixels already on the canvas). */
+#chat-form.transcribing #voice-wave {
+  opacity: 0.35;
+}
+
+#voice-time {
+  flex: none;
+  min-width: 34px;
+  color: #aaa;
+  font: 13px ui-monospace, monospace;
+  text-align: right;
+}
+
+#chat-form.transcribing #voice-time {
+  font-family: system-ui, sans-serif;
+}
+
+#chat-form #voice-done {
+  border-radius: 50%;
+  background: #2a6;
+  color: #fff;
+}
+
+#voice-done .icon-loader,
+#chat-form.transcribing #voice-done .icon-check,
+#chat-form.transcribing #voice-cancel {
+  display: none;
+}
+
+#chat-form.transcribing #voice-done .icon-loader {
+  display: block;
+  animation: spin 1s linear infinite;
+}
+
+#chat-form.transcribing #voice-done:disabled {
+  opacity: 1;
 }
 
 #chat-picker {
@@ -751,26 +1093,42 @@ body.signed-out #chat {
   gap: 2px;
 }
 
+/* A folder or a conversation: its icon, its name, and for a conversation
+   when it last changed, on the right. */
 #picker-list button {
-  padding: 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   background: #1a1a1a;
   color: #eee;
   font-size: 15px;
   text-align: left;
 }
 
-#picker-list button.up {
+#picker-list button svg {
+  flex: none;
+  color: #888;
+}
+
+#picker-list button .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#picker-list button.up,
+#picker-list button.up svg {
   color: #8cf;
 }
 
-/* A conversation: its title, and when it last changed on the right. */
-#picker-list button.session {
-  display: flex;
-  gap: 8px;
-  justify-content: space-between;
-  align-items: baseline;
+#picker-list button.current svg {
+  color: #2a6;
 }
 
 #picker-list button small {
@@ -788,42 +1146,48 @@ body.signed-out #chat {
   gap: 6px;
 }
 
-#picker-mode,
-#picker-sessions,
-#picker-open,
-#picker-end {
-  height: 40px;
+#chat-picker .primary,
+#chat-picker .secondary,
+#chat-picker .danger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 14px;
   border: 0;
-  border-radius: 8px;
-  font-size: 15px;
+  border-radius: 10px;
+  font: 600 15px system-ui, sans-serif;
 }
 
-#picker-sessions {
-  padding: 0 10px;
-  background: #234;
-  color: #eee;
-}
-
-#picker-mode {
-  flex: none;
-  padding: 0 6px;
+#chat-picker .secondary {
+  flex: 1;
   background: #222;
   color: #eee;
 }
 
-#picker-open {
+#chat-picker .primary {
   flex: 1;
   background: #2a6;
   color: #fff;
 }
 
-#picker-end {
-  background: #522;
-  color: #eee;
+#chat-picker .danger {
+  background: none;
+  border: 1px solid #522;
+  color: #f07167;
 }
 
 /* A permission waits while the chat is hidden: the button says so. */
 #toolbar #chat-button.alert {
   background: #a80;
   animation: working 0.8s ease-in-out infinite alternate;
+}
+
+/* Last, so that `hidden` wins over the display each kind of button sets
+   above (same specificity: the later rule counts). */
+#chat .icon-button[hidden],
+#chat-picker [hidden],
+#menu .menu-item[hidden] {
+  display: none;
 }

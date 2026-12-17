@@ -170,6 +170,16 @@ pub enum ChatCommand {
         /// The other account's e-mail, filled in on the sign-in page.
         email: Option<String>,
     },
+    /// The Claude models Claude Code offers, and the one chats use.
+    /// Answered with [`ChatEvent::Models`] to this phone only.
+    Models,
+    /// The model chats use from now on: the chat open switches at once, and
+    /// the next ones start with it. Every phone hears [`ChatEvent::Models`].
+    SetModel {
+        /// One of [`ChatEvent::Models`]' values (`default`, `opus`,
+        /// `sonnet`…), at most [`MAX_MODEL_CHARS`] characters.
+        model: String,
+    },
     /// Changes how much Claude may do without asking, in the chat open.
     /// Answered by [`ChatEvent::Mode`] once Claude Code took it.
     SetMode {
@@ -185,6 +195,18 @@ pub enum ChatCommand {
     },
     /// Ends the chat (the session stays on the PC, to be continued later).
     Close,
+}
+
+/// One Claude model Claude Code offers, as the menu lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ModelOption {
+    /// What Claude Code calls it (`default`, `opus`, `sonnet`…).
+    pub value: String,
+    /// Its name for people ("Opus", "Default (recommended)").
+    pub name: String,
+    /// Claude Code's line about it ("Opus 5.5 · For complex work…").
+    pub description: String,
 }
 
 /// How much of one of the plan's usage windows is used.
@@ -316,6 +338,9 @@ pub struct ClaudeActivity {
     pub running: bool,
 }
 
+/// The longest model name [`ChatCommand::SetModel`] takes.
+pub const MAX_MODEL_CHARS: usize = 64;
+
 /// What happened in the chat with Claude Code on the PC, from the PC's chat
 /// service. A phone that connects mid-chat gets the current chat's events
 /// again, from its [`ChatEvent::Opened`].
@@ -408,6 +433,14 @@ pub enum ChatEvent {
         seven_day: Option<UsageWindow>,
         /// When the usage was read, in seconds since 1970 (UTC).
         usage_at: Option<u32>,
+    },
+    /// The models Claude Code offers and the one chats use, answering
+    /// [`ChatCommand::Models`]; to every phone when the model changes.
+    Models {
+        /// Empty when Claude Code could not be asked.
+        models: Vec<ModelOption>,
+        /// The model chats use, one of `models`' values.
+        current: String,
     },
     /// What a recording said, answering [`ChatCommand::Transcribe`].
     Transcript {

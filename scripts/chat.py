@@ -28,7 +28,8 @@ The app also shows which Claude account Claude Code uses here, and can
 sign it in again to another (`claude auth login`): the sign-in page opens
 in the PC's browser, which the person finishes through the screen. It is
 the PC's Claude Code that changes account, every session of it, not only
-the chat's.
+the chat's. The model chats use is chosen there too, from the list Claude
+Code itself gives (its `initialize` answer), and kept in the data directory.
 
 One chat at a time: opening another ends the one before (its session stays
 on the PC, to continue later). Claude Code runs in its integration mode
@@ -81,6 +82,16 @@ USAGE_WITHIN = 60.0
 AUDIO_SUFFIXES = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/mp4": ".m4a"}
 SOCKET = "chat.sock"
 
+# The model chats use, chosen in the app, kept in the data directory so a
+# restart of the service keeps it.
+MODEL_FILE = "chat-model"
+
+# Claude Code's own choice, which needs no `--model`.
+DEFAULT_MODEL = "default"
+
+# A model's name as it may go on `claude`'s command line: never an option.
+MODEL_NAME = re.compile(r"[A-Za-z0-9_.\[\]][A-Za-z0-9_.\[\]-]{0,63}")
+
 # Claude Code's names for the modes the phone offers.
 MODES = {"ask": "default", "auto": "auto"}
 PHONE_MODES = {claude: phone for phone, claude in MODES.items()}
@@ -123,7 +134,7 @@ def projects_dir() -> Path:
     return (Path(config) if config else Path.home() / ".claude") / "projects"
 
 
-def claude_command(claude: str, mode: str, resume: str | None) -> list[str]:
+def claude_command(claude: str, mode: str, resume: str | None, model: str = DEFAULT_MODEL) -> list[str]:
     """The command line of one chat."""
     command = [
         claude,
@@ -143,6 +154,8 @@ def claude_command(claude: str, mode: str, resume: str | None) -> list[str]:
         "--permission-mode",
         MODES[mode],
     ]
+    if model != DEFAULT_MODEL:
+        command += ["--model", model]
     if resume is not None:
         # A conversation started on another account (switched from the app)
         # still continues.
@@ -415,6 +428,48 @@ def usage_of(info: dict[str, Any], now: float | None = None) -> dict[str, Any] |
     }
 
 
+def models_from(answer: dict[str, Any] | None) -> list[dict[str, str]]:
+    """The models Claude Code offers, from its `initialize` answer, as the
+    phone lists them; none when it said nothing usable."""
+    found = []
+    for model in (answer or {}).get("models") or []:
+        if not isinstance(model, dict):
+            continue
+        value = model.get("value")
+        if not isinstance(value, str) or not MODEL_NAME.fullmatch(value):
+            continue
+        name = model.get("displayName")
+        description = model.get("description")
+        found.append({
+            "value": value,
+            "name": name if isinstance(name, str) else value,
+            "description": description if isinstance(description, str) else "",
+        })
+    return found
+
+
+def read_model(data: Path | None) -> str:
+    """The model chosen before, or Claude Code's default."""
+    if data is None:
+        return DEFAULT_MODEL
+    try:
+        model = (data / MODEL_FILE).read_text().strip()
+    except OSError:
+        return DEFAULT_MODEL
+    return model if MODEL_NAME.fullmatch(model) else DEFAULT_MODEL
+
+
+def write_model(data: Path | None, model: str) -> None:
+    """Keeps the model chosen: written beside and renamed, private like the
+    rest of the data directory."""
+    if data is None:
+        return
+    temporary = data / f".{MODEL_FILE}.tmp"
+    temporary.write_text(model + "\n")
+    temporary.chmod(0o600)
+    temporary.replace(data / MODEL_FILE)
+
+
 def usage_from_report(report: dict[str, Any], now: float | None = None) -> dict[str, Any] | None:
     """The plan's windows from Claude Code's `get_usage` answer, shaped as
     `usage_of` shapes them; `None` when it has no limits to show."""
@@ -566,8 +621,14 @@ class Service:
         answer_within: float = ANSWER_WITHIN,
         projects: Path | None = None,
         whisper: Whisper | None = None,
+        data: Path | None = None,
     ) -> None:
         self.claude = claude
+        self.data = data
+        self.model = read_model(data)
+        # Asked of Claude Code once, when a phone first wants them.
+        self.models: list[dict[str, str]] = []
+        self.models_lock = asyncio.Lock()
         self.home = home
         self.projects = projects if projects is not None else projects_dir()
         self.whisper = whisper if whisper is not None else Whisper(WHISPER_PYTHON, WHISPER_WORKER)
@@ -590,7 +651,7 @@ class Service:
         if to is None:
             if event["kind"] == "opened":
                 self.history = []
-            if event["kind"] not in ("dirs", "error", "account"):
+            if event["kind"] not in ("dirs", "error", "account", "models"):
                 self.history.append(event)
                 del self.history[: max(0, len(self.history) - HISTORY)]
         line = (json.dumps({"to": to, "event": event}, ensure_ascii=False) + "\n").encode()
@@ -644,6 +705,11 @@ class Service:
                 return
             email = command.get("email")
             asyncio.create_task(self.switch_account(sender, email if isinstance(email, str) else None))
+        elif op == "models":
+            await self.known_models()
+            self.emit(self.models_event(), to=sender)
+        elif op == "set_model":
+            await self.set_model(sender, str(command["model"]))
         elif op == "voice_status":
             whisper, detail = await self.whisper.status()
             self.emit({"kind": "voice", "whisper": whisper, "detail": detail}, to=sender)
@@ -691,7 +757,7 @@ class Service:
         await self.close(None)
         try:
             process = await asyncio.create_subprocess_exec(
-                *claude_command(self.claude, mode, resume),
+                *claude_command(self.claude, mode, resume, self.model),
                 cwd=folder,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
@@ -792,6 +858,34 @@ class Service:
         self.usage = usage
         if changed:
             self.emit(self.account_event())
+
+    async def known_models(self) -> None:
+        """Asks Claude Code which models it offers (its `initialize`
+        answer, sent no message: nothing is spent), unless known already."""
+        async with self.models_lock:
+            if not self.models:
+                self.models = models_from(await self.ask_claude({"subtype": "initialize"}, within=USAGE_WITHIN))
+
+    def models_event(self) -> dict[str, Any]:
+        return {"kind": "models", "models": self.models, "current": self.model}
+
+    async def set_model(self, sender: int, model: str) -> None:
+        """The model for the chat open, at once, and for the next ones."""
+        await self.known_models()
+        if not self.models:
+            self.emit({"kind": "error", "message": "Não consegui listar os modelos do Claude."}, to=sender)
+            return
+        if model not in {known["value"] for known in self.models}:
+            self.emit({"kind": "error", "message": f"Modelo desconhecido: {model}"}, to=sender)
+            return
+        self.model = model
+        try:
+            write_model(self.data, model)
+        except OSError as error:
+            print(f"chat: could not keep the model: {error}", file=sys.stderr, flush=True)
+        self.write({"type": "control_request", "request_id": f"model-{uuid.uuid4()}",
+                    "request": {"subtype": "set_model", "model": model}})
+        self.emit(self.models_event())
 
     async def refresh_usage(self, sender: int) -> None:
         """The plan's usage read now, by a Claude Code of its own that is
@@ -989,7 +1083,7 @@ def main(argv: list[str]) -> int:
         print(f"{args.data} não existe: rode make up uma vez.", file=sys.stderr)
         return 1
     print(f"chat: listening on {args.data / SOCKET}", flush=True)
-    asyncio.run(serve(Service(args.claude, Path.home()), args.data / SOCKET))
+    asyncio.run(serve(Service(args.claude, Path.home(), data=args.data), args.data / SOCKET))
     return 0
 
 

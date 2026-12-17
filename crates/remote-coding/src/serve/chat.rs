@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 
-use protocol::{ChatCommand, ChatEvent, MAX_AUDIO_BYTES, MAX_TEXT_CHARS};
+use protocol::{ChatCommand, ChatEvent, MAX_AUDIO_BYTES, MAX_MODEL_CHARS, MAX_TEXT_CHARS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
@@ -164,8 +164,8 @@ impl ChatHub {
     }
 
     /// Answers a command the service is not there to take: the questions
-    /// the app asks on its own (Whisper, the account) get a plain "none",
-    /// anything else the advice to switch the chat on.
+    /// the app asks on its own (Whisper, the account, the models) get a
+    /// plain "none", anything else the advice to switch the chat on.
     fn not_running(&self, to: u64, command: &ChatCommand) {
         let event = match command {
             ChatCommand::VoiceStatus => ChatEvent::Voice {
@@ -179,6 +179,10 @@ impl ChatHub {
                 five_hour: None,
                 seven_day: None,
                 usage_at: None,
+            },
+            ChatCommand::Models => ChatEvent::Models {
+                models: Vec::new(),
+                current: String::new(),
             },
             _ => {
                 self.refuse(to, NOT_RUNNING);
@@ -204,8 +208,8 @@ impl ChatHub {
 
 /// Adds `event` to the current chat's history: a new chat starts it over,
 /// text continuing an answer joins the text before it. Answers to one
-/// phone's question (folders, conversations, voice, account, errors) are
-/// not the chat's.
+/// phone's question (folders, conversations, voice, account, models,
+/// errors) are not the chat's; a model chosen is said again when asked.
 fn remember(history: &mut Vec<ChatEvent>, event: &ChatEvent) {
     match event {
         ChatEvent::Dirs { .. }
@@ -213,6 +217,7 @@ fn remember(history: &mut Vec<ChatEvent>, event: &ChatEvent) {
         | ChatEvent::Voice { .. }
         | ChatEvent::Transcript { .. }
         | ChatEvent::Account { .. }
+        | ChatEvent::Models { .. }
         | ChatEvent::Error { .. } => {}
         ChatEvent::Opened { .. } => {
             history.clear();
@@ -311,7 +316,21 @@ fn check(command: &ChatCommand) -> Result<(), String> {
                 return Err("e-mail inválido".into());
             }
         }
+        ChatCommand::SetModel { model } => {
+            // It ends up as an argument of `claude`: a plain name, never
+            // something that reads as an option.
+            if model.is_empty()
+                || model.len() > MAX_MODEL_CHARS
+                || model.starts_with('-')
+                || !model
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '[' | ']'))
+            {
+                return Err("modelo inválido".into());
+            }
+        }
         ChatCommand::Interrupt
+        | ChatCommand::Models
         | ChatCommand::SetMode { .. }
         | ChatCommand::VoiceStatus
         | ChatCommand::Account
@@ -344,6 +363,8 @@ pub(crate) fn describe(command: &ChatCommand) -> Value {
             json!({ "op": "transcribe", "bytes": audio.len() / 4 * 3 })
         }
         ChatCommand::SetMode { mode } => json!({ "op": "set_mode", "mode": mode }),
+        ChatCommand::Models => json!({ "op": "models" }),
+        ChatCommand::SetModel { model } => json!({ "op": "set_model", "model": model }),
         ChatCommand::Answer { request_id, allow } => {
             json!({ "op": "answer", "request_id": request_id, "allow": allow })
         }
@@ -579,6 +600,41 @@ mod tests {
             assert!(check(&switch(bad)).is_err(), "{bad}");
         }
         assert!(check(&switch(&format!("{}@example.com", "a".repeat(250)))).is_err());
+    }
+
+    #[test]
+    fn only_plain_model_names_reach_claude() {
+        let model = |name: &str| ChatCommand::SetModel { model: name.into() };
+        for good in [
+            "default",
+            "opus",
+            "sonnet[1m]",
+            "claude-opus-5-5",
+            "opus_plan.2",
+        ] {
+            assert!(check(&model(good)).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "--dangerously-skip-permissions",
+            "-p",
+            "opus sonnet",
+            "opus\n",
+            "../opus",
+            "ópus",
+            &"a".repeat(MAX_MODEL_CHARS + 1),
+        ] {
+            assert!(check(&model(bad)).is_err(), "{bad}");
+        }
+        assert!(check(&ChatCommand::Models).is_ok());
+        assert_eq!(
+            serde_json::to_value(model("sonnet")).ok(),
+            Some(json!({ "op": "set_model", "model": "sonnet" }))
+        );
+        assert_eq!(
+            describe(&model("sonnet")),
+            json!({ "op": "set_model", "model": "sonnet" })
+        );
     }
 
     #[test]

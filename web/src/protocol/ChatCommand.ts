@@ -41,7 +41,12 @@ mime: string, } | { "op": "account" } | { "op": "refresh_usage" } | { "op": "swi
 /**
  * The other account's e-mail, filled in on the sign-in page.
  */
-email: string | null, } | { "op": "set_mode", 
+email: string | null, } | { "op": "models" } | { "op": "set_model", 
+/**
+ * One of [`ChatEvent::Models`]' values (`default`, `opus`,
+ * `sonnet`…), at most [`MAX_MODEL_CHARS`] characters.
+ */
+model: string, } | { "op": "set_mode", 
 /**
  * The new mode.
  */

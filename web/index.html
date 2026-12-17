@@ -37,82 +37,108 @@
       <a id="auth-switch-way" hidden></a>
     </section>
     <!-- The chat with Claude Code on the PC, beside the screen: below it
-         standing up, to its left lying down. -->
+         standing up, to its left lying down. Icons: <i data-icon> holders,
+         filled in by icons.ts. -->
     <section id="chat" hidden>
       <header id="chat-header">
-        <button id="chat-folders" type="button" title="Escolher a pasta" aria-label="Escolher a pasta">📁</button>
-        <button id="chat-sessions" type="button" title="Conversas desta pasta" aria-label="Conversas desta pasta">🕘</button>
+        <button id="chat-folders" class="icon-button" type="button" title="Escolher a pasta" aria-label="Escolher a pasta"><i data-icon="folder-open"></i></button>
+        <button id="chat-sessions" class="icon-button" type="button" title="Conversas desta pasta" aria-label="Conversas desta pasta"><i data-icon="history"></i></button>
         <div id="chat-title">
           <span id="chat-folder">Chat</span>
-          <!-- The open chat's mode: tap to switch between Ask and Auto. -->
-          <button id="chat-mode" type="button" title="Trocar o modo" aria-label="Trocar o modo" hidden></button>
+          <!-- The open chat's mode: tap to switch between Ask and Auto. The
+               only place it changes: a new chat starts with the last one's. -->
+          <button id="chat-mode" type="button" title="Trocar o modo" aria-label="Trocar o modo" hidden>
+            <i data-icon="shield-check" data-size="14"></i><i data-icon="zap" data-size="14"></i><span id="chat-mode-label"></span>
+          </button>
         </div>
-        <button id="chat-hide" type="button" title="Esconder o chat" aria-label="Esconder o chat">✕</button>
+        <button id="chat-hide" class="icon-button" type="button" title="Esconder o chat" aria-label="Esconder o chat"><i data-icon="x"></i></button>
       </header>
       <!-- Where to open Claude Code: the PC's folders, from the home. -->
       <div id="chat-picker" hidden>
         <div id="picker-path"></div>
         <div id="picker-list"></div>
         <div id="picker-actions">
-          <select id="picker-mode" aria-label="Permissões"></select>
-          <button id="picker-sessions" type="button">Conversas</button>
-          <button id="picker-open" type="button">Abrir chat aqui</button>
+          <button id="picker-sessions" class="secondary" type="button"><i data-icon="history" data-size="18"></i><span>Conversas</span></button>
+          <button id="picker-open" class="primary" type="button"><i data-icon="plus" data-size="18"></i><span id="picker-open-label">Abrir chat aqui</span></button>
         </div>
-        <button id="picker-end" type="button" hidden>Encerrar o chat aberto</button>
+        <button id="picker-end" class="danger" type="button" hidden><i data-icon="power" data-size="18"></i><span>Encerrar o chat aberto</span></button>
       </div>
       <div id="chat-log" aria-live="polite"></div>
       <form id="chat-form">
         <textarea id="chat-input" rows="1" placeholder="Mensagem para o Claude" enterkeyhint="send"
           autocomplete="off" aria-label="Mensagem para o Claude"></textarea>
+        <!-- A recording for Whisper, in place of the box: its words come
+             back only at the end, so the bars show the voice is heard. -->
+        <div id="chat-voice" hidden>
+          <button id="voice-cancel" class="icon-button" type="button" title="Descartar" aria-label="Descartar a gravação"><i data-icon="x"></i></button>
+          <canvas id="voice-wave" aria-hidden="true"></canvas>
+          <span id="voice-time" role="status">0:00</span>
+          <button id="voice-done" class="icon-button" type="button" title="Transcrever" aria-label="Parar e transcrever"><i data-icon="check"></i><i data-icon="loader"></i></button>
+        </div>
         <!-- Dictation (voice.ts); hidden where the browser has none. -->
-        <button id="chat-mic" type="button" title="Falar" aria-label="Falar" aria-pressed="false" hidden>🎤</button>
-        <button id="chat-stop" type="button" title="Parar a resposta" aria-label="Parar a resposta" hidden>■</button>
-        <button id="chat-send" type="submit" title="Enviar" aria-label="Enviar">➤</button>
+        <button id="chat-mic" class="icon-button" type="button" title="Falar" aria-label="Falar" aria-pressed="false" hidden><i data-icon="mic"></i></button>
+        <button id="chat-stop" class="icon-button" type="button" title="Parar a resposta" aria-label="Claude trabalhando; toque para parar" hidden><i data-icon="loader" data-size="22"></i></button>
+        <button id="chat-send" class="icon-button" type="submit" title="Enviar" aria-label="Enviar"><i data-icon="arrow-up"></i></button>
       </form>
     </section>
+    <!-- Under the open menu: dims the page and takes the touch that closes
+         the menu, so it never reaches the screen or the chat. -->
+    <div id="menu-backdrop" hidden></div>
     <nav id="toolbar">
       <!-- Signing out sits behind a menu: one stray tap must not end the
            session. -->
       <div id="menu-wrap">
-        <button id="menu-button" type="button" title="Menu" aria-label="Menu" aria-haspopup="menu" aria-expanded="false">⋯</button>
+        <button id="menu-button" type="button" title="Menu" aria-label="Menu" aria-haspopup="menu" aria-expanded="false"><i data-icon="ellipsis" data-size="22"></i></button>
         <div id="menu" role="menu" hidden>
-          <a id="switch-way" role="menuitem" hidden></a>
-          <!-- Hides the browser's bars; the installed app has none. -->
-          <button id="full" type="button" role="menuitem">Tela cheia</button>
-          <!-- The chat's microphone: Whisper on the PC or Google (chat-view.ts). -->
-          <div id="voice-engines" role="group" aria-label="Voz do microfone">
-            <span>Voz</span>
-            <button id="voice-whisper" type="button" role="menuitemradio" aria-checked="false" disabled>Whisper</button>
-            <button id="voice-google" type="button" role="menuitemradio" aria-checked="false">Google</button>
-          </div>
-          <p id="voice-detail" class="menu-note"></p>
           <!-- The PC's Claude Code account; the app's own sign-in is apart. -->
-          <button id="claude-account" type="button" role="menuitem">Trocar conta do Claude</button>
-          <div id="claude-usage">
-            <p id="claude-account-detail" class="menu-note"></p>
-            <button id="claude-usage-refresh" type="button" title="Atualizar o uso" aria-label="Atualizar o uso do plano">↻</button>
-          </div>
-          <button id="logout" type="button" role="menuitem">Sair</button>
+          <section class="menu-section">
+            <div class="menu-account">
+              <span class="avatar"><i data-icon="user-round" data-size="18"></i></span>
+              <div class="who">
+                <span id="account-title">Conta do Claude</span>
+                <span id="account-plan" class="badge" hidden></span>
+              </div>
+              <button id="claude-usage-refresh" class="icon-button" type="button" title="Atualizar o uso" aria-label="Atualizar o uso do plano"><i data-icon="refresh-cw" data-size="16"></i></button>
+            </div>
+            <div id="usage-bars"></div>
+            <p id="account-note" class="menu-note"></p>
+            <!-- The model chats use: Claude Code's own list, chosen here
+                 for the chat open and the next ones. -->
+            <label class="menu-item menu-select" for="claude-model">
+              <i data-icon="sparkles" data-size="18"></i><span>Modelo</span>
+              <select id="claude-model" aria-label="Modelo do Claude" disabled>
+                <option value="">…</option>
+              </select>
+              <i data-icon="chevron-down" data-size="16"></i>
+            </label>
+            <button id="claude-account" class="menu-item" type="button" role="menuitem"><i data-icon="repeat-2" data-size="18"></i><span>Trocar conta do Claude</span></button>
+          </section>
+          <!-- The chat's microphone: Whisper on the PC or Google (chat-view.ts). -->
+          <section class="menu-section">
+            <div class="menu-label" id="voice-label">Voz do microfone</div>
+            <div id="voice-engines" class="segmented" role="group" aria-labelledby="voice-label">
+              <button id="voice-whisper" type="button" role="menuitemradio" aria-checked="false" disabled>Whisper</button>
+              <button id="voice-google" type="button" role="menuitemradio" aria-checked="false">Google</button>
+            </div>
+            <p id="voice-detail" class="menu-note"></p>
+          </section>
+          <section class="menu-section">
+            <a id="switch-way" class="menu-item" role="menuitem" hidden><i data-icon="arrow-left-right" data-size="18"></i><span id="switch-way-label"></span></a>
+            <!-- Hides the browser's bars; the installed app has none. -->
+            <button id="full" class="menu-item" type="button" role="menuitem"><i data-icon="maximize" data-size="18"></i><span id="full-label">Tela cheia</span></button>
+            <button id="logout" class="menu-item danger" type="button" role="menuitem"><i data-icon="log-out" data-size="18"></i><span>Sair</span></button>
+          </section>
         </div>
       </div>
       <!-- What one finger does: shows the current mode, tap to switch. -->
       <button id="drag-mode" type="button" title="Um dedo move a vista" aria-label="Arrastar no PC" aria-pressed="false">
-        <span class="pan-icon">✋</span>
-        <svg class="drag-icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
-          <path d="M5 3l14 8-6 1.5L10 19z" fill="currentColor" />
-        </svg>
+        <i data-icon="hand" data-size="22"></i><i data-icon="mouse-pointer" data-size="22"></i>
       </button>
-      <button id="chat-button" type="button" title="Chat com o Claude" aria-label="Chat com o Claude" aria-pressed="false">💬</button>
-      <button id="kbd" type="button" title="Teclado">⌨</button>
-      <button id="esc" type="button" title="Esc">Esc</button>
-      <button id="super" type="button" title="Tecla Super">❖</button>
-      <button id="fit" type="button" title="Tela inteira" aria-label="Tela inteira">
-        <!-- Drawn, not a font glyph: the arrows character is tiny in
-             Android's fonts. Four arrows pointing out to the corners. -->
-        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M14 10l6-6M15 4h5v5M10 10L4 4M9 4H4v5M10 14l-6 6M4 15v5h5M14 14l6 6M20 15v5h-5" />
-        </svg>
-      </button>
+      <button id="chat-button" type="button" title="Chat com o Claude" aria-label="Chat com o Claude" aria-pressed="false"><i data-icon="message-square" data-size="22"></i></button>
+      <button id="kbd" type="button" title="Teclado" aria-label="Teclado"><i data-icon="keyboard" data-size="22"></i></button>
+      <button id="esc" type="button" title="Esc" aria-label="Esc"><i data-icon="escape" data-size="22"></i></button>
+      <button id="super" type="button" title="Tecla Super" aria-label="Tecla Super"><i data-icon="layout-grid" data-size="22"></i></button>
+      <button id="fit" type="button" title="Tela inteira" aria-label="Tela inteira"><i data-icon="expand" data-size="22"></i></button>
     </nav>
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -189,6 +189,8 @@ export interface RecorderLike {
 export interface RecordingHooks {
   /** Recording started or stopped. */
   listening(on: boolean): void;
+  /** The microphone's sound while it records, to show it is heard. */
+  heard(stream: MediaStream): void;
   /** What was recorded, to send. */
   recorded(audio: Blob, mime: string): void;
   /** It could not record, said in Portuguese. */
@@ -278,6 +280,15 @@ export class Recording {
     recorder.start();
     this.timer = setTimeout(() => this.stop(), MAX_RECORDING_MS);
     this.hooks.listening(true);
+    this.hooks.heard(stream);
+  }
+
+  /** Stops, throwing away what was recorded. */
+  cancel(): void {
+    // Its stop may come after a new recording started: only this one's
+    // handler is dropped.
+    if (this.recorder !== null) this.recorder.onstop = null;
+    this.stop();
   }
 
   /** Stops, and hands over what was recorded. */

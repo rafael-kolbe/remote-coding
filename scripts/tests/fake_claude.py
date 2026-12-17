@@ -11,6 +11,8 @@ message asks for. Writes its arguments and folder to $FAKE_CLAUDE_LOG.
 - A permission mode change: confirmed, and said in a status line.
 - `get_usage`: the plan's windows (none when $FAKE_CLAUDE_USAGE is "none"),
   before any message, as Claude Code answers it.
+- `initialize`: two models and a malformed one; `set_model`: confirmed,
+  and written to $FAKE_CLAUDE_LOG.
 - `auth status --json` / `auth login [--email e]`: the account kept in
   $FAKE_CLAUDE_ACCOUNT (a file); a login signs in to `e` (or "other@x.com"),
   and fails when the file says "fail-login".
@@ -66,6 +68,21 @@ def main():
             out({"type": "control_response", "response": {"subtype": "success", "request_id": message["request_id"],
                                                           "response": {"mode": request["mode"]}}})
             out({"type": "system", "subtype": "status", "status": None, "permissionMode": request["mode"]})
+            continue
+        if message["type"] == "control_request" and request.get("subtype") == "initialize":
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": message["request_id"],
+                 "response": {"models": [
+                     {"value": "default", "displayName": "Default (recommended)",
+                      "description": "Opus 5.5 · For complex work"},
+                     {"value": "sonnet", "displayName": "Sonnet", "description": "Sonnet 5.5 · Efficient"},
+                     {"value": "--bad", "displayName": "Not a name"},
+                 ]}}})
+            continue
+        if message["type"] == "control_request" and request.get("subtype") == "set_model":
+            with open(os.environ["FAKE_CLAUDE_LOG"], "a") as log:
+                log.write(json.dumps({"set_model": request["model"]}) + "\n")
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": message["request_id"],
+                 "response": {"model": request["model"]}}})
             continue
         if message["type"] == "control_request" and request.get("subtype") == "get_usage":
             available = os.environ.get("FAKE_CLAUDE_USAGE") != "none"

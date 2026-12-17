@@ -14,6 +14,13 @@ if [ -z "$(git status --porcelain 2>/dev/null)" ]; then
   exit 0
 fi
 
+# The hook's shell is not interactive: a Node installed through nvm is only
+# on the PATH after nvm.sh is read, and make check needs its npm.
+if ! command -v npm >/dev/null 2>&1 && [ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
+  # shellcheck source=/dev/null
+  . "${NVM_DIR:-$HOME/.nvm}/nvm.sh" >/dev/null 2>&1
+fi
+
 if output="$(make check 2>&1)"; then
   exit 0
 fi

@@ -5,6 +5,7 @@
 import "./style.css";
 import { activityText } from "./activity";
 import { setupChat } from "./chat-view";
+import { placeIcons } from "./icons";
 import { AuthApi, endMessage, pairCodeFrom, stepMessage, switchLabel } from "./auth";
 import { Connection, isLocal, LOCAL_HELP, statusText, type Status } from "./connection";
 import { type Gesture, Gestures } from "./gestures";
@@ -40,6 +41,9 @@ function element<T extends HTMLElement>(id: string, type: new () => T): T {
   }
   return found;
 }
+
+// The buttons' icons (icons.ts), in place of index.html's holders.
+placeIcons();
 
 const canvas = element("screen", HTMLCanvasElement);
 const keys = element("keys", HTMLTextAreaElement);
@@ -466,7 +470,7 @@ fullButton.addEventListener("click", () => {
   }
 });
 document.addEventListener("fullscreenchange", () => {
-  fullButton.textContent = document.fullscreenElement === null ? "Tela cheia" : "Sair da tela cheia";
+  element("full-label", HTMLSpanElement).textContent = document.fullscreenElement === null ? "Tela cheia" : "Sair da tela cheia";
 });
 
 /** The part of the VirtualKeyboard API used here (Chrome; not in lib.dom). */
@@ -580,11 +584,14 @@ async function refresh(note: string | null = null): Promise<void> {
   }
   // The other way in (local via adb, or the domain), in the menu and
   // under the sign-in panel: plain links, the browser does the rest.
-  for (const link of [element("switch-way", HTMLAnchorElement), element("auth-switch-way", HTMLAnchorElement)]) {
+  for (const [link, label] of [
+    [element("switch-way", HTMLAnchorElement), element("switch-way-label", HTMLSpanElement)],
+    [element("auth-switch-way", HTMLAnchorElement), element("auth-switch-way", HTMLAnchorElement)],
+  ] as const) {
     link.hidden = current.other_way === null;
     if (current.other_way !== null) {
       link.href = current.other_way.url;
-      link.textContent = switchLabel(current.other_way.kind);
+      label.textContent = switchLabel(current.other_way.kind);
     }
   }
   const step = stepMessage(current.state);
@@ -622,11 +629,13 @@ let menuOpen = false;
 function setMenu(open: boolean): void {
   menuOpen = open;
   menu.hidden = !open;
+  element("menu-backdrop", HTMLDivElement).hidden = !open;
   menuButton.setAttribute("aria-expanded", String(open));
 }
 
 menuButton.addEventListener("click", () => setMenu(!menuOpen));
-// Any touch elsewhere closes it without doing anything.
+// Any touch elsewhere closes it without doing anything: it lands on the
+// backdrop, which covers the screen and the chat.
 document.addEventListener(
   "pointerdown",
   (event) => {

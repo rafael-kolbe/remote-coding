@@ -3,16 +3,19 @@
 // chat.ts, tested; this only draws them and sends what the person does.
 
 import {
+  type AccountView,
   type ChatState,
   type Entry,
   MODE_LABELS,
-  accountLines,
+  accountView,
+  modelLabel,
   applyEvent,
   folderName,
   initialChat,
   sessionDate,
   waiting,
 } from "./chat";
+import { type IconName, icon } from "./icons";
 import { type Block, type Inline, parseMarkdown } from "./markdown";
 import type { ChatCommand } from "./protocol/ChatCommand";
 import type { ChatEvent } from "./protocol/ChatEvent";
@@ -28,6 +31,7 @@ import {
   joinSpoken,
   toBase64,
 } from "./voice";
+import { Waveform, elapsed } from "./waveform";
 
 export interface ChatView {
   /** An event from the PC. */
@@ -45,6 +49,14 @@ export interface ChatHooks {
   layoutChanged(): void;
   /** A short message over the screen. */
   showError(message: string): void;
+}
+
+/** Where the mode of the last chat is kept: a new chat starts with it, and
+ * the open chat's header is the one place it changes. */
+const MODE_KEY = "chat-mode";
+
+function lastMode(): ChatMode {
+  return localStorage.getItem(MODE_KEY) === "auto" ? "auto" : "ask";
 }
 
 /** How close to the bottom of the list still counts as reading the end:
@@ -137,24 +149,33 @@ export function setupChat(hooks: ChatHooks): ChatView {
   const toolbarButton = byId("chat-button", HTMLButtonElement);
   const folder = byId("chat-folder", HTMLSpanElement);
   const modeButton = byId("chat-mode", HTMLButtonElement);
+  const modeLabel = byId("chat-mode-label", HTMLSpanElement);
   const picker = byId("chat-picker", HTMLDivElement);
   const pickerPath = byId("picker-path", HTMLDivElement);
   const pickerList = byId("picker-list", HTMLDivElement);
-  const pickerMode = byId("picker-mode", HTMLSelectElement);
   const pickerEnd = byId("picker-end", HTMLButtonElement);
   const pickerOpen = byId("picker-open", HTMLButtonElement);
+  const pickerOpenLabel = byId("picker-open-label", HTMLSpanElement);
   const pickerSessions = byId("picker-sessions", HTMLButtonElement);
   const log = byId("chat-log", HTMLDivElement);
   const form = byId("chat-form", HTMLFormElement);
   const input = byId("chat-input", HTMLTextAreaElement);
   const stop = byId("chat-stop", HTMLButtonElement);
   const mic = byId("chat-mic", HTMLButtonElement);
+  const voiceBar = byId("chat-voice", HTMLDivElement);
+  const voiceTime = byId("voice-time", HTMLSpanElement);
+  const voiceDone = byId("voice-done", HTMLButtonElement);
+  const voiceCancel = byId("voice-cancel", HTMLButtonElement);
   const voiceWhisper = byId("voice-whisper", HTMLButtonElement);
   const voiceGoogle = byId("voice-google", HTMLButtonElement);
   const voiceDetail = byId("voice-detail", HTMLParagraphElement);
   const accountButton = byId("claude-account", HTMLButtonElement);
-  const accountDetail = byId("claude-account-detail", HTMLParagraphElement);
+  const accountTitle = byId("account-title", HTMLSpanElement);
+  const accountPlan = byId("account-plan", HTMLSpanElement);
+  const usageBars = byId("usage-bars", HTMLDivElement);
+  const accountNote = byId("account-note", HTMLParagraphElement);
   const usageRefresh = byId("claude-usage-refresh", HTMLButtonElement);
+  const modelSelect = byId("claude-model", HTMLSelectElement);
 
   let state: ChatState = initialChat();
   /** The entries drawn, and their elements, to redraw only what changed. */
@@ -162,10 +183,6 @@ export function setupChat(hooks: ChatHooks): ChatView {
   let elements: HTMLElement[] = [];
   /** The folder the picker shows. */
   let pickerFolder: string | null = null;
-
-  for (const [mode, label] of Object.entries(MODE_LABELS)) {
-    pickerMode.add(new Option(label, mode));
-  }
 
   function fitInput(): void {
     input.style.height = "";
@@ -177,6 +194,21 @@ export function setupChat(hooks: ChatHooks): ChatView {
   const listening = (on: boolean): void => {
     mic.classList.toggle("on", on);
     mic.setAttribute("aria-pressed", String(on));
+  };
+  const waveform = new Waveform(byId("voice-wave", HTMLCanvasElement), (ms) => {
+    voiceTime.textContent = elapsed(ms);
+  });
+  /** The bar a recording for Whisper shows instead of the text box:
+   * recording (its bars live), transcribing (still, waiting for the PC),
+   * or gone. */
+  const showVoice = (phase: "recording" | "transcribing" | null): void => {
+    voiceBar.hidden = phase === null;
+    form.classList.toggle("recording", phase === "recording");
+    form.classList.toggle("transcribing", phase === "transcribing");
+    voiceDone.disabled = phase === "transcribing";
+    if (phase === "recording") voiceTime.textContent = elapsed(0);
+    if (phase === "transcribing") voiceTime.textContent = "Transcrevendo…";
+    if (phase !== "recording") waveform.stop();
   };
   const recognition = browserRecognition();
   const dictation =
@@ -196,14 +228,19 @@ export function setupChat(hooks: ChatHooks): ChatView {
   let transcribing = false;
   const setTranscribing = (on: boolean): void => {
     transcribing = on;
-    mic.classList.toggle("busy", on);
-    input.placeholder = on ? "Transcrevendo…" : "Mensagem para o Claude";
+    showVoice(on ? "transcribing" : null);
   };
   const recording =
     devices === null
       ? null
       : new Recording(devices, {
-          listening,
+          // Stopped, the bar waits for the recording on its way to the PC;
+          // a cancel or a failure takes it away.
+          listening: (on) => {
+            listening(on);
+            showVoice(on ? "recording" : "transcribing");
+          },
+          heard: (stream) => waveform.start(stream),
           recorded: (audio, mime) => {
             setTranscribing(true);
             void audio.arrayBuffer().then((buffer) => {
@@ -211,8 +248,16 @@ export function setupChat(hooks: ChatHooks): ChatView {
               if (!hooks.send({ op: "transcribe", audio: audioText, mime })) setTranscribing(false);
             });
           },
-          failed: (message) => hooks.showError(message),
+          failed: (message) => {
+            showVoice(null);
+            hooks.showError(message);
+          },
         });
+  voiceDone.addEventListener("click", () => recording?.stop());
+  voiceCancel.addEventListener("click", () => {
+    recording?.cancel();
+    showVoice(null);
+  });
   let whisper = { available: false, detail: "verificando…" };
   const stored = localStorage.getItem("voice-engine");
   let chosen: Engine | null = stored === "google" || stored === "whisper" ? stored : null;
@@ -283,16 +328,66 @@ export function setupChat(hooks: ChatHooks): ChatView {
     hooks.send({ op: "switch_account", email: typed === "" ? null : typed });
   });
 
+  function drawAccount(view: AccountView): void {
+    accountTitle.textContent = view.title;
+    accountPlan.hidden = view.plan === null;
+    accountPlan.textContent = view.plan ?? "";
+    usageBars.replaceChildren(
+      ...view.bars.map((bar) => {
+        const row = document.createElement("div");
+        row.className = "usage";
+        const head = document.createElement("div");
+        head.className = "usage-head";
+        const label = document.createElement("span");
+        label.textContent = bar.label;
+        const percent = document.createElement("strong");
+        percent.textContent = `${String(bar.percent)}%`;
+        head.append(label, percent);
+        const track = document.createElement("div");
+        track.className = "usage-track";
+        const fill = document.createElement("div");
+        fill.className = "usage-fill";
+        // Amber, then red, as the window runs out.
+        fill.classList.toggle("high", bar.percent >= 75);
+        fill.classList.toggle("full", bar.percent >= 95);
+        fill.style.width = `${String(Math.min(100, Math.max(0, bar.percent)))}%`;
+        track.append(fill);
+        const resets = document.createElement("small");
+        resets.textContent = bar.resets;
+        row.append(head, track, resets);
+        return row;
+      }),
+    );
+    accountNote.textContent = view.note;
+  }
+
   // Spins until the new usage (or an error) comes back.
   usageRefresh.addEventListener("click", () => {
     if (usageRefresh.classList.contains("busy")) return;
     if (hooks.send({ op: "refresh_usage" })) usageRefresh.classList.add("busy");
   });
 
+  // The PC answers with every phone's new list; until then the choice
+  // shown is the one asked for.
+  modelSelect.addEventListener("change", () => {
+    if (modelSelect.value !== "") hooks.send({ op: "set_model", model: modelSelect.value });
+  });
+
+  function drawModels(event: Extract<ChatEvent, { kind: "models" }>): void {
+    modelSelect.replaceChildren(
+      ...(event.models.length === 0
+        ? [new Option("indisponível", "")]
+        : event.models.map((model) => new Option(modelLabel(model), model.value))),
+    );
+    modelSelect.value = event.current;
+    modelSelect.disabled = event.models.length === 0;
+  }
+
   // Fresh answers each time the menu opens.
   byId("menu-button", HTMLButtonElement).addEventListener("click", () => {
     hooks.ask({ op: "voice_status" });
     hooks.ask({ op: "account" });
+    hooks.ask({ op: "models" });
   });
 
   function setShown(shown: boolean): void {
@@ -304,6 +399,16 @@ export function setupChat(hooks: ChatHooks): ChatView {
     toolbarButton.setAttribute("aria-pressed", String(shown));
     hooks.layoutChanged();
     if (shown && !state.open) showPicker(true);
+    else if (shown) toEnd();
+  }
+
+  /** The chat opens at its last message. While the list was hidden (the
+   * panel closed, the picker over it) it had no height, so the scroll kept
+   * by draw() meant nothing: it is set again once it has its size. */
+  function toEnd(): void {
+    requestAnimationFrame(() => {
+      log.scrollTop = log.scrollHeight;
+    });
   }
 
   /** Shows the picker (the folders, or a folder's conversations when
@@ -312,16 +417,28 @@ export function setupChat(hooks: ChatHooks): ChatView {
     picker.hidden = !shown;
     log.hidden = shown;
     form.hidden = shown;
-    if (!shown) return;
+    if (!shown) {
+      toEnd();
+      return;
+    }
     if (sessionsOf !== null) hooks.send({ op: "sessions", cwd: sessionsOf });
     else hooks.send({ op: "list_dirs", path: pickerFolder ?? state.cwd });
   }
 
-  function pickerItem(label: string, onClick: () => void, className = "", detail = ""): void {
+  function pickerItem(
+    glyph: IconName,
+    label: string,
+    onClick: () => void,
+    className = "",
+    detail = "",
+  ): void {
     const button = document.createElement("button");
     button.type = "button";
     button.className = className;
-    button.textContent = label;
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = label;
+    button.append(icon(glyph, 18), name);
     if (detail !== "") {
       const small = document.createElement("small");
       small.textContent = detail;
@@ -342,10 +459,10 @@ export function setupChat(hooks: ChatHooks): ChatView {
     pickerPath.textContent = path;
     pickerList.replaceChildren();
     const go = (target: string) => () => hooks.send({ op: "list_dirs", path: target });
-    if (parent !== null) pickerItem("⬆ voltar", go(parent), "up");
-    for (const name of dirs) pickerItem(`📁 ${name}`, go(`${path.replace(/\/$/, "")}/${name}`));
+    if (parent !== null) pickerItem("corner-left-up", "Voltar", go(parent), "up");
+    for (const name of dirs) pickerItem("folder", name, go(`${path.replace(/\/$/, "")}/${name}`));
     if (dirs.length === 0) pickerNote("Nenhuma pasta aqui.");
-    pickerOpen.textContent = "Abrir chat aqui";
+    pickerOpenLabel.textContent = "Abrir chat aqui";
     pickerSessions.hidden = false;
     pickerEnd.hidden = !state.open;
   }
@@ -354,22 +471,23 @@ export function setupChat(hooks: ChatHooks): ChatView {
     pickerFolder = cwd;
     pickerPath.textContent = `Conversas em ${cwd}`;
     pickerList.replaceChildren();
-    pickerItem("⬆ pastas", () => hooks.send({ op: "list_dirs", path: cwd }), "up");
+    pickerItem("corner-left-up", "Pastas", () => hooks.send({ op: "list_dirs", path: cwd }), "up");
     const now = new Date();
     for (const session of sessions) {
       const current = state.open && session.id === state.sessionId;
       pickerItem(
+        "message-square",
         session.title,
         () => {
           if (current) showPicker(false);
-          else hooks.send({ op: "open", cwd, mode: pickerMode.value as ChatMode, resume: session.id });
+          else hooks.send({ op: "open", cwd, mode: lastMode(), resume: session.id });
         },
-        "session",
+        current ? "session current" : "session",
         current ? "aberta agora" : sessionDate(session.updated, now),
       );
     }
     if (sessions.length === 0) pickerNote("Nenhuma conversa nesta pasta.");
-    pickerOpen.textContent = "Nova conversa";
+    pickerOpenLabel.textContent = "Nova conversa";
     pickerSessions.hidden = true;
     pickerEnd.hidden = !state.open;
   }
@@ -385,7 +503,7 @@ export function setupChat(hooks: ChatHooks): ChatView {
         box.append(...parseMarkdown(entry.text).map(blockElement));
         break;
       case "tool":
-        box.textContent = entry.summary === "" ? `🔧 ${entry.label}` : `🔧 ${entry.label}: ${entry.summary}`;
+        box.append(icon("wrench", 13), entry.summary === "" ? entry.label : `${entry.label}: ${entry.summary}`);
         break;
       case "note":
         box.textContent = entry.text;
@@ -415,7 +533,7 @@ export function setupChat(hooks: ChatHooks): ChatView {
         } else {
           const answered = document.createElement("p");
           answered.className = "answered";
-          answered.textContent = entry.allowed ? "✓ Permitido" : "✗ Negado";
+          answered.append(icon(entry.allowed ? "check" : "x", 14), entry.allowed ? "Permitido" : "Negado");
           box.append(answered);
         }
         break;
@@ -445,7 +563,8 @@ export function setupChat(hooks: ChatHooks): ChatView {
     folder.textContent = state.cwd === null ? "Chat" : folderName(state.cwd);
     folder.title = state.cwd ?? "";
     modeButton.hidden = !state.open || state.mode === null;
-    modeButton.textContent = state.mode === null ? "" : MODE_LABELS[state.mode];
+    modeLabel.textContent = state.mode === null ? "" : MODE_LABELS[state.mode];
+    modeButton.classList.toggle("auto", state.mode === "auto");
     stop.hidden = !state.busy;
     toolbarButton.classList.toggle("alert", waiting(state) > 0);
   }
@@ -466,15 +585,12 @@ export function setupChat(hooks: ChatHooks): ChatView {
   });
   pickerOpen.addEventListener("click", () => {
     if (pickerFolder === null) return;
-    hooks.send({ op: "open", cwd: pickerFolder, mode: pickerMode.value as ChatMode, resume: null });
+    hooks.send({ op: "open", cwd: pickerFolder, mode: lastMode(), resume: null });
   });
   pickerEnd.addEventListener("click", () => hooks.send({ op: "close" }));
-  // The chat open takes the new mode at once; a new one starts with it too.
-  const setMode = (mode: ChatMode): void => {
-    if (state.open && mode !== state.mode) hooks.send({ op: "set_mode", mode });
-  };
-  modeButton.addEventListener("click", () => setMode(state.mode === "auto" ? "ask" : "auto"));
-  pickerMode.addEventListener("change", () => setMode(pickerMode.value as ChatMode));
+  modeButton.addEventListener("click", () => {
+    if (state.open) hooks.send({ op: "set_mode", mode: state.mode === "auto" ? "ask" : "auto" });
+  });
   stop.addEventListener("click", () => hooks.send({ op: "interrupt" }));
 
   function submit(): void {
@@ -530,6 +646,10 @@ export function setupChat(hooks: ChatHooks): ChatView {
         drawVoice();
         return;
       }
+      if (event.kind === "models") {
+        drawModels(event);
+        return;
+      }
       if (event.kind === "transcript") {
         setTranscribing(false);
         if (event.text === "") hooks.showError("Não ouvi nada.");
@@ -542,12 +662,7 @@ export function setupChat(hooks: ChatHooks): ChatView {
       if (event.kind === "account") {
         usageRefresh.classList.remove("busy");
         accountButton.disabled = event.switching;
-        accountDetail.replaceChildren(
-          ...accountLines(event, new Date()).flatMap((line, i) => [
-            ...(i > 0 ? [document.createElement("br")] : []),
-            document.createTextNode(line),
-          ]),
-        );
+        drawAccount(accountView(event, new Date()));
         return;
       }
       if (event.kind === "error" && transcribing) setTranscribing(false);
@@ -556,7 +671,11 @@ export function setupChat(hooks: ChatHooks): ChatView {
       if (event.kind === "closed" && event.reason !== null) hooks.showError(`Chat encerrado: ${event.reason}`);
       const wasOpen = state.open;
       state = applyEvent(state, event);
-      if ((event.kind === "opened" || event.kind === "mode") && state.mode !== null) pickerMode.value = state.mode;
+      // Kept from the PC's word, not the tap: a chat opened or switched on
+      // another phone counts too.
+      if ((event.kind === "opened" || event.kind === "mode") && state.mode !== null) {
+        localStorage.setItem(MODE_KEY, state.mode);
+      }
       if (event.kind === "opened") {
         drawn = [];
         elements = [];

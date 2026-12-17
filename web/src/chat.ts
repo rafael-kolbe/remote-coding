@@ -4,6 +4,7 @@
 
 import type { ChatEvent } from "./protocol/ChatEvent";
 import type { ChatMode } from "./protocol/ChatMode";
+import type { ModelOption } from "./protocol/ModelOption";
 
 export type Entry =
   | { kind: "user"; text: string }
@@ -139,6 +140,7 @@ export function applyEvent(state: ChatState, event: ChatEvent): ChatState {
     case "voice":
     case "transcript":
     case "account":
+    case "models":
       return state;
   }
 }
@@ -158,18 +160,50 @@ export function resetTime(resetsAt: number, now: Date): string {
   return when.toDateString() === now.toDateString() ? time : `${WEEKDAYS[when.getDay()] ?? ""} ${time}`;
 }
 
-/** The menu's lines for the PC's Claude account and its plan's usage. */
-export function accountLines(account: Extract<ChatEvent, { kind: "account" }>, now: Date): string[] {
-  if (account.switching) return ["Login em andamento: termine no navegador do PC."];
-  if (account.email === null) return ["Conta do Claude: desconhecida (o chat está ligado no PC?)"];
-  const lines = [`Claude: ${account.email}${account.plan === null ? "" : ` · ${account.plan}`}`];
+/** A model as the menu's list says it: its name, and the model it stands
+ * for when the name does not say ("Padrão · Opus 5.5"). */
+export function modelLabel(model: ModelOption): string {
+  const name = model.value === "default" ? "Padrão" : model.name;
+  const version = model.description.split(" · ")[0]?.trim() ?? "";
+  return version === "" || version === name ? name : `${name} · ${version}`;
+}
+
+/** One usage window as the menu draws it: a bar and when it starts over. */
+export interface UsageBar {
+  label: string;
+  percent: number;
+  resets: string;
+}
+
+/** The menu's card for the PC's Claude account and its plan's usage. */
+export interface AccountView {
+  /** The e-mail, or what stands in its place. */
+  title: string;
+  plan: string | null;
+  bars: UsageBar[];
+  /** Below the bars: when the usage was read, or how to read it. */
+  note: string;
+}
+
+export function accountView(account: Extract<ChatEvent, { kind: "account" }>, now: Date): AccountView {
+  if (account.switching) {
+    return { title: "Login em andamento", plan: null, bars: [], note: "Termine no navegador do PC." };
+  }
+  if (account.email === null) {
+    return { title: "Conta desconhecida", plan: null, bars: [], note: "O chat está ligado no PC?" };
+  }
+  const bars: UsageBar[] = [];
   for (const [label, window] of [
-    ["5 h", account.five_hour],
+    ["Sessão (5 h)", account.five_hour],
     ["Semana", account.seven_day],
   ] as const) {
-    if (window !== null) lines.push(`${label}: ${String(window.percent)}% usado · renova ${resetTime(window.resets_at, now)}`);
+    if (window !== null) {
+      bars.push({ label, percent: window.percent, resets: `renova ${resetTime(window.resets_at, now)}` });
+    }
   }
-  if (account.usage_at === null) lines.push("Uso do plano: toque em ↻.");
-  else lines.push(`(uso lido: ${sessionDate(account.usage_at, now)})`);
-  return lines;
+  const note =
+    account.usage_at === null
+      ? "Toque em atualizar para ler o uso do plano."
+      : `Uso lido: ${sessionDate(account.usage_at, now)}`;
+  return { title: account.email, plan: account.plan, bars, note };
 }
