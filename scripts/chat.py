@@ -19,6 +19,17 @@ offers no list to other programs. A change in that format may break the list
 (and the past messages shown on continuing one) until this is fixed; the
 conversations themselves stay where they are.
 
+The microphone may use Whisper on this PC instead of Chrome's speech
+recognition: the phone sends the recording, and a worker
+(scripts/whisper_worker.py, in the Python environment of
+`make whisper-install`) turns it into text, here.
+
+The app also shows which Claude account Claude Code uses here, and can
+sign it in again to another (`claude auth login`): the sign-in page opens
+in the PC's browser, which the person finishes through the screen. It is
+the PC's Claude Code that changes account, every session of it, not only
+the chat's.
+
 One chat at a time: opening another ends the one before (its session stays
 on the PC, to continue later). Claude Code runs in its integration mode
 (`claude -p` with stream-json in and out), which gives the answer as it is
@@ -34,22 +45,45 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import binascii
 import json
 import os
 import re
 import shutil
 import signal
 import sys
+import tempfile
+import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
 DATA_DIR = Path.home() / ".local/share/remote-coding"
+# Where `make whisper-install` puts Whisper's Python environment.
+WHISPER_PYTHON = Path.home() / ".local/share/remote-coding-whisper/bin/python"
+WHISPER_WORKER = Path(__file__).resolve().with_name("whisper_worker.py")
+
+# How long Whisper may take on one recording (minutes of speech, on a
+# processor) before the worker is given up on.
+TRANSCRIBE_WITHIN = 300.0
+# How long the worker may take to start (loading its libraries).
+WHISPER_START_WITHIN = 60.0
+
+# How long a sign-in in the PC's browser may take.
+SIGN_IN_WITHIN = 900.0
+# Reading the plan's usage starts a Claude Code of its own: seconds.
+USAGE_WITHIN = 60.0
+
+# File name endings Whisper's decoder knows the recordings by.
+AUDIO_SUFFIXES = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/mp4": ".m4a"}
 SOCKET = "chat.sock"
 
 # Claude Code's names for the modes the phone offers.
 MODES = {"ask": "default", "auto": "auto"}
+PHONE_MODES = {claude: phone for phone, claude in MODES.items()}
 
 # How long a permission request waits for the phone before it is denied.
 ANSWER_WITHIN = 600.0
@@ -110,7 +144,9 @@ def claude_command(claude: str, mode: str, resume: str | None) -> list[str]:
         MODES[mode],
     ]
     if resume is not None:
-        command += ["--resume", resume]
+        # A conversation started on another account (switched from the app)
+        # still continues.
+        command += ["--resume", resume, "--allow-account-switch"]
     return command
 
 
@@ -311,6 +347,11 @@ class Translator:
 
     def events(self, message: dict[str, Any]) -> list[dict[str, Any]]:
         kind = message.get("type")
+        if kind == "system" and message.get("subtype") == "status":
+            # Claude Code says which mode it is in when it changes; one the
+            # phone does not offer (set some other way) is not shown.
+            mode = PHONE_MODES.get(str(message.get("permissionMode")))
+            return [{"kind": "mode", "mode": mode}] if mode is not None else []
         if kind == "system" and message.get("subtype") == "init":
             session = message.get("session_id")
             return [{"kind": "session", "session_id": session}] if isinstance(session, str) else []
@@ -349,6 +390,150 @@ class Translator:
         return []
 
 
+def usage_of(info: dict[str, Any], now: float | None = None) -> dict[str, Any] | None:
+    """The plan's windows from Claude Code's `rate_limit_info`: how much of
+    each is used (0-100) and when it starts over; `None` when it has none."""
+    windows = info.get("unifiedWindows")
+    if not isinstance(windows, dict):
+        return None
+
+    def window(name: str) -> dict[str, int] | None:
+        found = windows.get(name)
+        if not isinstance(found, dict):
+            return None
+        try:
+            used = float(found["utilization"])
+            resets = int(found["resetsAt"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        return {"percent": max(0, min(100, round(used * 100))), "resets_at": resets}
+
+    return {
+        "five_hour": window("five_hour"),
+        "seven_day": window("seven_day"),
+        "usage_at": int(time.time() if now is None else now),
+    }
+
+
+def usage_from_report(report: dict[str, Any], now: float | None = None) -> dict[str, Any] | None:
+    """The plan's windows from Claude Code's `get_usage` answer, shaped as
+    `usage_of` shapes them; `None` when it has no limits to show."""
+    limits = report.get("rate_limits")
+    if not report.get("rate_limits_available") or not isinstance(limits, dict):
+        return None
+
+    def window(name: str) -> dict[str, int] | None:
+        found = limits.get(name)
+        if not isinstance(found, dict):
+            return None
+        try:
+            used = float(found["utilization"])
+            resets = int(datetime.fromisoformat(str(found["resets_at"])).timestamp())
+        except (KeyError, TypeError, ValueError):
+            return None
+        return {"percent": max(0, min(100, round(used))), "resets_at": resets}
+
+    five_hour, seven_day = window("five_hour"), window("seven_day")
+    if five_hour is None and seven_day is None:
+        return None
+    return {"five_hour": five_hour, "seven_day": seven_day, "usage_at": int(time.time() if now is None else now)}
+
+
+# ---------------------------------------------------------------------------
+# Whisper.
+
+
+class Whisper:
+    """The Whisper worker: started when asked for, once at a time, one
+    recording after another. It exits by itself when idle, and is started
+    again on the next question."""
+
+    def __init__(self, python: Path, worker: Path, transcribe_within: float = TRANSCRIBE_WITHIN) -> None:
+        self.python = python
+        self.worker = worker
+        self.transcribe_within = transcribe_within
+        self.process: asyncio.subprocess.Process | None = None
+        self.device = ""
+        self.lock = asyncio.Lock()
+
+    async def start(self) -> tuple[bool, str]:
+        """Whether it can run, and where ("GPU", "CPU") or why not."""
+        if self.process is not None and self.process.returncode is None:
+            return True, self.device
+        if not self.python.exists():
+            return False, "Whisper não está instalado neste PC: rode make whisper-install."
+        try:
+            process = await asyncio.create_subprocess_exec(
+                str(self.python), str(self.worker),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except OSError as error:
+            return False, f"O Whisper não abriu: {error}"
+        assert process.stdout is not None
+        try:
+            ready = json.loads(await asyncio.wait_for(process.stdout.readline(), WHISPER_START_WITHIN) or b"{}")
+        except (asyncio.TimeoutError, ValueError):
+            ready = {}
+        if not ready.get("ready"):
+            if process.returncode is None:
+                process.kill()
+            await process.wait()
+            return False, str(ready.get("error") or "O Whisper não abriu neste PC.")
+        self.process = process
+        self.device = str(ready.get("device", ""))
+        return True, self.device
+
+    async def status(self) -> tuple[bool, str]:
+        async with self.lock:
+            return await self.start()
+
+    async def transcribe(self, path: Path) -> str:
+        """The text of a recording; `RuntimeError` saying why there is none."""
+        async with self.lock:
+            available, detail = await self.start()
+            if not available:
+                raise RuntimeError(detail)
+            process = self.process
+            assert process is not None and process.stdin is not None and process.stdout is not None
+            try:
+                process.stdin.write((json.dumps({"path": str(path)}) + "\n").encode())
+                await process.stdin.drain()
+                line = await asyncio.wait_for(process.stdout.readline(), self.transcribe_within)
+            except (ConnectionError, asyncio.TimeoutError) as error:
+                await self.stop()
+                raise RuntimeError("O Whisper demorou demais ou parou.") from error
+            if not line:
+                await self.stop()
+                raise RuntimeError("O Whisper parou no meio.")
+            answer = json.loads(line)
+            if "error" in answer:
+                raise RuntimeError(f"O Whisper não entendeu o áudio: {answer['error']}")
+            return str(answer.get("text", ""))
+
+    async def stop(self) -> None:
+        process, self.process = self.process, None
+        if process is not None and process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
+def save_recording(audio: str, mime: str, folder: Path) -> Path:
+    """The recording in a private file Whisper can read; `ValueError` for
+    one that is not base64 or of a type the decoder should not see."""
+    suffix = AUDIO_SUFFIXES.get(mime.split(";")[0].strip())
+    if suffix is None:
+        raise ValueError(f"formato de áudio desconhecido: {mime}")
+    try:
+        data = base64.b64decode(audio, validate=True)
+    except binascii.Error as error:
+        raise ValueError("gravação inválida") from error
+    handle, name = tempfile.mkstemp(suffix=suffix, dir=folder)
+    with os.fdopen(handle, "wb") as file:
+        file.write(data)
+    return Path(name)
+
+
 # ---------------------------------------------------------------------------
 # The service.
 
@@ -375,11 +560,23 @@ class Service:
     and its events so far."""
 
     def __init__(
-        self, claude: str, home: Path, answer_within: float = ANSWER_WITHIN, projects: Path | None = None
+        self,
+        claude: str,
+        home: Path,
+        answer_within: float = ANSWER_WITHIN,
+        projects: Path | None = None,
+        whisper: Whisper | None = None,
     ) -> None:
         self.claude = claude
         self.home = home
         self.projects = projects if projects is not None else projects_dir()
+        self.whisper = whisper if whisper is not None else Whisper(WHISPER_PYTHON, WHISPER_WORKER)
+        self.signing_in = False
+        # Who Claude Code is signed in as (from `claude auth status`), and the
+        # plan's usage as of the last answer (Claude Code says it with each).
+        self.who: dict[str, Any] = {"email": None, "plan": None}
+        self.usage: dict[str, Any] = {"five_hour": None, "seven_day": None, "usage_at": None}
+        self.refreshing = False
         self.answer_within = answer_within
         self.clients: set[asyncio.StreamWriter] = set()
         self.chat: Chat | None = None
@@ -388,11 +585,12 @@ class Service:
     # -- to the daemons ------------------------------------------------------
 
     def emit(self, event: dict[str, Any], to: int | None = None) -> None:
-        """Sends an event to every daemon; one for the whole chat is kept."""
+        """Sends an event to every daemon; one of the chat's is kept (the
+        account is not the chat's: a phone asks for it)."""
         if to is None:
             if event["kind"] == "opened":
                 self.history = []
-            if event["kind"] not in ("dirs", "error"):
+            if event["kind"] not in ("dirs", "error", "account"):
                 self.history.append(event)
                 del self.history[: max(0, len(self.history) - HISTORY)]
         line = (json.dumps({"to": to, "event": event}, ensure_ascii=False) + "\n").encode()
@@ -435,6 +633,23 @@ class Service:
             # Reading the files takes a moment: the chat open goes on meanwhile.
             sessions = await asyncio.to_thread(list_sessions, self.projects, folder)
             self.emit({"kind": "sessions", "cwd": str(folder), "sessions": sessions}, to=sender)
+        elif op == "account":
+            self.emit(await self.account(), to=sender)
+        elif op == "refresh_usage":
+            if not self.refreshing:
+                asyncio.create_task(self.refresh_usage(sender))
+        elif op == "switch_account":
+            if self.signing_in:
+                self.emit({"kind": "error", "message": "Já há um login do Claude em andamento no PC."}, to=sender)
+                return
+            email = command.get("email")
+            asyncio.create_task(self.switch_account(sender, email if isinstance(email, str) else None))
+        elif op == "voice_status":
+            whisper, detail = await self.whisper.status()
+            self.emit({"kind": "voice", "whisper": whisper, "detail": detail}, to=sender)
+        elif op == "transcribe":
+            # Its own task: a long recording must not hold up the chat.
+            asyncio.create_task(self.transcribe(sender, str(command["audio"]), str(command["mime"])))
         elif op == "open":
             await self.open(sender, str(command["cwd"]), str(command["mode"]), command.get("resume"))
         elif self.chat is None:
@@ -447,6 +662,14 @@ class Service:
                         "request": {"subtype": "interrupt"}})
         elif op == "answer":
             self.answer(str(command["request_id"]), bool(command["allow"]))
+        elif op == "set_mode":
+            mode = str(command["mode"])
+            if mode not in MODES:
+                self.emit({"kind": "error", "message": f"Modo desconhecido: {mode}"}, to=sender)
+                return
+            # The phones hear of it from Claude Code's own status line.
+            self.write({"type": "control_request", "request_id": f"mode-{uuid.uuid4()}",
+                        "request": {"subtype": "set_permission_mode", "mode": MODES[mode]}})
         elif op == "close":
             await self.close(None)
         else:
@@ -519,6 +742,148 @@ class Service:
             "subtype": "success", "request_id": request_id, "response": response}})
         self.emit({"kind": "answered", "request_id": request_id, "allowed": allow})
 
+    async def claude_says(self, *args: str, within: float) -> tuple[int, str]:
+        """Runs `claude` with `args`; its exit code and what it printed
+        (127 when it could not run, 124 when it took too long)."""
+        try:
+            process = await asyncio.create_subprocess_exec(
+                self.claude, *args,
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+        except OSError as error:
+            return 127, str(error)
+        try:
+            out, _ = await asyncio.wait_for(process.communicate(), within)
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+            return 124, ""
+        return process.returncode or 0, out.decode(errors="replace")
+
+    async def account(self) -> dict[str, Any]:
+        """The `account` event: who Claude Code is signed in as."""
+        code, out = await self.claude_says("auth", "status", "--json", within=30)
+        try:
+            status = json.loads(out) if code == 0 else {}
+        except ValueError:
+            status = {}
+        signed_in = bool(status.get("loggedIn"))
+        email = status.get("email") if signed_in else None
+        plan = status.get("planTier") or status.get("subscriptionType") if signed_in else None
+        self.who = {
+            "email": email if isinstance(email, str) else None,
+            "plan": plan if isinstance(plan, str) else None,
+        }
+        return self.account_event()
+
+    def account_event(self) -> dict[str, Any]:
+        return {"kind": "account", **self.who, "switching": self.signing_in, **self.usage}
+
+    def note_usage(self, info: dict[str, Any]) -> None:
+        """The plan's usage from a `rate_limit_event`, to every phone when
+        it changed."""
+        usage = usage_of(info)
+        if usage is None:
+            return
+        changed = {key: usage[key] for key in ("five_hour", "seven_day")} != {
+            key: self.usage[key] for key in ("five_hour", "seven_day")
+        }
+        self.usage = usage
+        if changed:
+            self.emit(self.account_event())
+
+    async def refresh_usage(self, sender: int) -> None:
+        """The plan's usage read now, by a Claude Code of its own that is
+        sent no message (nothing is spent; it leaves no conversation behind),
+        then to every phone."""
+        self.refreshing = True
+        try:
+            answer = await self.ask_claude({"subtype": "get_usage"}, within=USAGE_WITHIN)
+        finally:
+            self.refreshing = False
+        usage = None if answer is None else usage_from_report(answer)
+        if usage is None:
+            self.emit({"kind": "error", "message": "Não consegui ler o uso do plano do Claude."}, to=sender)
+            return
+        self.usage = usage
+        self.emit(await self.account())
+
+    async def ask_claude(self, request: dict[str, Any], within: float) -> dict[str, Any] | None:
+        """One control request to a Claude Code started for it alone, in an
+        empty folder; its answer, or `None` when there is none in time."""
+        with tempfile.TemporaryDirectory(prefix="remote-coding-ask-") as folder:
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    self.claude, "-p", "--input-format", "stream-json",
+                    "--output-format", "stream-json", "--verbose",
+                    cwd=folder, stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                    limit=LINE_LIMIT,
+                )
+            except OSError:
+                return None
+            assert process.stdin is not None and process.stdout is not None
+            request_id = f"ask-{uuid.uuid4()}"
+            process.stdin.write((json.dumps(
+                {"type": "control_request", "request_id": request_id, "request": request}) + "\n").encode())
+
+            async def answer() -> dict[str, Any] | None:
+                assert process.stdout is not None
+                while line := await process.stdout.readline():
+                    try:
+                        message = json.loads(line)
+                    except ValueError:
+                        continue
+                    response = message.get("response") if message.get("type") == "control_response" else None
+                    if isinstance(response, dict) and response.get("request_id") == request_id:
+                        found = response.get("response")
+                        return found if response.get("subtype") == "success" and isinstance(found, dict) else None
+                return None
+
+            try:
+                await process.stdin.drain()
+                return await asyncio.wait_for(answer(), within)
+            except (asyncio.TimeoutError, ConnectionError):
+                return None
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                await process.wait()
+
+    async def switch_account(self, sender: int, email: str | None) -> None:
+        """Claude Code's sign-in, in the PC's browser. The chat open closes
+        once it is done: its Claude Code was started on the account before."""
+        self.signing_in = True
+        try:
+            self.emit(await self.account())
+            args = ["auth", "login", "--claudeai"]
+            if email is not None:
+                args += ["--email", email]
+            code, out = await self.claude_says(*args, within=SIGN_IN_WITHIN)
+        finally:
+            self.signing_in = False
+        if code != 0:
+            reason = "demorou demais" if code == 124 else one_line(out) or f"saiu com {code}"
+            self.emit({"kind": "error", "message": f"O login do Claude não terminou: {reason}"}, to=sender)
+        else:
+            # The usage read was the other account's.
+            self.usage = {"five_hour": None, "seven_day": None, "usage_at": None}
+            await self.close("a conta do Claude foi trocada")
+        self.emit(await self.account())
+
+    async def transcribe(self, sender: int, audio: str, mime: str) -> None:
+        """A recording to text, for the phone that sent it. The file lives
+        only while Whisper reads it, in a folder only this user can open."""
+        with tempfile.TemporaryDirectory(prefix="remote-coding-voice-") as folder:
+            try:
+                path = save_recording(audio, mime, Path(folder))
+                text = await self.whisper.transcribe(path)
+            except (ValueError, RuntimeError) as error:
+                self.emit({"kind": "error", "message": str(error)}, to=sender)
+                return
+        self.emit({"kind": "transcript", "text": text}, to=sender)
+
     async def close(self, reason: str | None) -> None:
         """Ends the chat open, if any."""
         chat = self.chat
@@ -559,6 +924,9 @@ class Service:
                 break
             if message.get("type") == "control_request":
                 self.permission(chat, message)
+                continue
+            if message.get("type") == "rate_limit_event":
+                self.note_usage(message.get("rate_limit_info") or {})
                 continue
             for event in chat.translator.events(message):
                 self.emit(event)
@@ -605,6 +973,7 @@ async def serve(service: Service, socket: Path, signals: bool = True) -> None:
     async with server:
         await stop.wait()
     await service.close("o serviço do chat foi desligado")
+    await service.whisper.stop()
 
 
 def main(argv: list[str]) -> int:

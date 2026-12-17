@@ -205,6 +205,8 @@ Cada fase termina com tudo testado, documentado e `make check` verde.
   vista; pinça = zoom; dois dedos juntos = scroll no PC; duplo toque = zoom
   tela inteira ↔ 100%. Clique duplo no PC: botão "2×" da barra (o próximo
   toque vira clique duplo). Barra: teclado, 2×, Esc, Super, tela inteira.
+  Na v2.1.0: duplo toque = clique duplo no PC e o "2×" saiu; o zoom
+  fica na pinça e no botão de tela inteira (⛶).
 
 ### Fase 3 — Autenticação e segurança ✅
 - Pareamento por QR, TOTP, tokens de dispositivo, revogação com desconexão,
@@ -411,6 +413,7 @@ quiser (`make online` não o liga mais sozinho).
 | Modos do chat só Ask e Auto | Um seletor pequeno no celular; "aceitar edições" ficava entre os dois sem ganho claro. |
 | O `make update` não desliga o Remote Control de quem já o usa | Tirar sem pedir quebraria o jeito de usar de quem atualiza (e pode ser a sessão que pediu a atualização); o aviso diz como desligar. |
 | Microfone: uma fala por vez, religando após a pausa | O modo contínuo do Chrome no Android repete palavras; uma fala por vez, religada pelo app, não. |
+| Duplo toque = clique duplo, sem o botão "2×" | Pedido do autor: o zoom já tem a pinça e o ⛶; o clique duplo pedia dois passos (o 2× e o toque). |
 | Markdown das respostas lido em dados e desenhado só com nós de texto | Nada de uma resposta vira HTML; links só para http(s). |
 | Rust | O compilador pega mais erros; um binário só, sem runtime. |
 | PWA em vez de app nativo | Sem Play Store nem build Android; o Chrome já dá zoom e instalação. |
@@ -463,6 +466,11 @@ quiser (`make online` não o liga mais sozinho).
 | Aviso de versão nova só no `make online` | É quando a pessoa está no PC ligando tudo; sem serviço a mais rodando nem consulta periódica ao GitHub. Só avisa: atualizar é sempre um pedido dela. |
 | Atividade do Claude vai pelo socket de administração, sem esperar resposta | O MCP e o daemon são processos diferentes no mesmo container, e só o daemon fala com os celulares. O socket já é só do usuário do PC (`700`). O aviso sai numa fila à parte: uma ferramenta nunca espera o celular, e daemon desligado só quer dizer que ninguém está olhando. |
 | Só nome da ferramenta e um detalhe curto vão para o celular | O celular já vê a tela, mas texto digitado (senhas) e query de URL (tokens) não precisam passar por mais um caminho; o daemon ainda limita tamanho e caracteres. |
+| Whisper no PC como motor de voz, padrão quando instalado; Google fica como opção | O reconhecimento do Chrome em pt ouviu "Task" como "tesc": termos em inglês no meio do português são o dia a dia aqui. O Whisper (faster-whisper) roda no PC, com `initial_prompt` de termos técnicos; GPU NVIDIA quando há (large-v3-turbo), senão CPU (small, int8). Instalação à parte (`make whisper-install`), porque pesa e nem todo mundo quer; sem ela, a opção fica cinza. O áudio fica no PC. |
+| `av<17` no ambiente do Whisper | O PyAV 19 quebra o faster-whisper 1.2.1 (`metadata_errors`); o 16.1 funciona. Sair do pin quando o faster-whisper acompanhar. |
+| Modo (Ask/Auto) troca no chat aberto, por `set_permission_mode` | Fechar e abrir outro chat para trocar perdia o contexto, e o seletor mudava sem efeito. O Claude Code aceita a troca ao vivo e confirma com um `status`. |
+| Trocar conta do Claude = `claude auth login --claudeai` no PC | O login é do Claude Code, não do app: o app continua com o seu próprio. O login abre o navegador do PC, então a outra conta precisa estar nele (ou o email vai como dica). Fecha o chat aberto, que era da conta anterior; `--allow-account-switch` deixa retomar conversas de outra conta. |
+| Uso do plano vem do `rate_limit_event` de cada resposta, e o ↻ pede `get_usage` | É o que o próprio Claude Code recebe (janelas de 5 h e semanal, % e quando renova). O ↻ abre um Claude Code à parte, numa pasta vazia temporária, e manda só o pedido de controle `get_usage`, sem mensagem: não gasta nada nem deixa conversa. Mostra a hora da leitura. |
 
 ## Em aberto
 

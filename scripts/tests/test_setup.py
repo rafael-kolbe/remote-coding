@@ -29,7 +29,9 @@ class FakeSystem(setup.System):
             ("systemctl", "--user"): (0, "running\n"),
             ("systemctl", "--user", "is-enabled"): (1, "disabled\n"),
             ("claude", "--version"): (0, "2.1.0 (Claude Code)\n"),
+            (str(setup.WHISPER_PYTHON), "-c"): (0, ""),
         }
+        self.files[setup.WHISPER_PYTHON] = ""
         self.kernel_name = "Linux"
         self.free = 100.0
         self.answers: list[bool] = []
@@ -349,6 +351,39 @@ class PrivacyAndCleanupTest(unittest.TestCase):
         self.assertTrue(setup.run_step(system, setup.CLEANUP_STEP))
         self.assertIn(("make", "cleanup-install"), system.ran)
         self.assertIn("24 horas", system.output())
+
+    def test_whisper_installs_when_wanted(self):
+        system = FakeSystem()
+        del system.files[setup.WHISPER_PYTHON]
+        system.answers = [True]
+        original = system.interactive
+
+        def installs(*command):
+            if command == ("make", "whisper-install"):
+                system.files[setup.WHISPER_PYTHON] = ""
+                system.responses[(str(setup.WHISPER_PYTHON), "-c")] = (0, "")
+            return original(*command)
+
+        system.interactive = installs
+        self.assertTrue(setup.run_step(system, setup.WHISPER_STEP))
+        self.assertIn(("make", "whisper-install"), system.ran)
+        self.assertIn("não sai daqui", system.output())
+
+    def test_whisper_is_optional_and_skipped_when_there(self):
+        system = FakeSystem()
+        del system.files[setup.WHISPER_PYTHON]
+        system.answers = [False]
+        self.assertTrue(setup.run_step(system, setup.WHISPER_STEP), "the install goes on")
+        self.assertNotIn(("make", "whisper-install"), system.ran)
+        self.assertIn("make whisper-install", system.output(), "and says how to do it later")
+        there = FakeSystem()
+        self.assertTrue(setup.run_step(there, setup.WHISPER_STEP))
+        self.assertNotIn(("make", "whisper-install"), there.ran)
+
+    def test_a_broken_whisper_environment_is_installed_again(self):
+        system = FakeSystem()
+        system.responses[(str(setup.WHISPER_PYTHON), "-c")] = (1, "ModuleNotFoundError")
+        self.assertFalse(setup.whisper_ready(system), "faster-whisper does not import")
 
     def test_the_cleanup_is_optional(self):
         system = FakeSystem()

@@ -22,7 +22,6 @@ import {
   pan,
   reveal,
   screenPixel,
-  toggleZoom,
   wantedFrameSize,
   zoomAt,
 } from "./viewport";
@@ -46,7 +45,6 @@ const canvas = element("screen", HTMLCanvasElement);
 const keys = element("keys", HTMLTextAreaElement);
 const status = element("status", HTMLDivElement);
 const toast = element("toast", HTMLDivElement);
-const doubleButton = element("dbl", HTMLButtonElement);
 const authPanel = element("auth", HTMLElement);
 const authMessage = element("auth-message", HTMLParagraphElement);
 const authNote = element("auth-note", HTMLParagraphElement);
@@ -64,7 +62,6 @@ let viewport: Viewport | null = null;
 let frame: ImageBitmap | null = null;
 let frameSequence = 0;
 let shownSequence = 0;
-let nextTapDouble = false;
 /** The screen point of the last tap: where the user is about to type. */
 let lastTap: { x: number; y: number } | null = null;
 let lastConfigure = { width: 0, height: 0 };
@@ -292,9 +289,7 @@ function act(gesture: Gesture): void {
       const target = screenPixel(viewport, view, gesture.at);
       if (target === null) return;
       lastTap = target;
-      send({ type: "click", ...target, button: "left", count: nextTapDouble ? 2 : 1 });
-      nextTapDouble = false;
-      doubleButton.classList.remove("on");
+      send({ type: "click", ...target, button: "left", count: 1 });
       return;
     }
     case "longPress": {
@@ -304,12 +299,15 @@ function act(gesture: Gesture): void {
       send({ type: "click", ...target, button: "right", count: 1 });
       return;
     }
-    case "doubleTap":
-      lastTap = null;
-      viewport = toggleZoom(viewport, view, info, gesture.at);
-      draw();
-      configureSoon();
+    case "doubleTap": {
+      // The first tap already clicked: one more click on that same pixel,
+      // within the PC's double-click time, makes the double click (a click
+      // of two would make three).
+      const target = lastTap ?? screenPixel(viewport, view, gesture.at);
+      if (target === null) return;
+      send({ type: "click", ...target, button: "left", count: 1 });
       return;
+    }
     case "pan":
       // Moving the view by hand: it now shows what the user chose.
       lastTap = null;
@@ -440,10 +438,6 @@ element("kbd", HTMLButtonElement).addEventListener("click", () => {
   keys.blur();
   keys.focus();
 });
-doubleButton.addEventListener("click", () => {
-  nextTapDouble = !nextTapDouble;
-  doubleButton.classList.toggle("on", nextTapDouble);
-});
 element("esc", HTMLButtonElement).addEventListener("click", () => send({ type: "key", keys: "Escape" }));
 element("super", HTMLButtonElement).addEventListener("click", () => send({ type: "key", keys: "super" }));
 element("fit", HTMLButtonElement).addEventListener("click", () => {
@@ -518,7 +512,8 @@ window.addEventListener("resize", resize);
 resize();
 
 // The chat with Claude Code on the PC: acting through it is control, so
-// it goes through `send` (refused while the PC allows only viewing).
+// it goes through `send` (refused while the PC allows only viewing);
+// `ask` is the menu's quiet questions (voice, account), which need no error.
 const chat = setupChat({
   send(command) {
     if (!controlAllowed) {
@@ -530,6 +525,9 @@ const chat = setupChat({
       return false;
     }
     return true;
+  },
+  ask(command) {
+    if (controlAllowed) connection.send({ type: "chat", command });
   },
   layoutChanged: resize,
   showError,

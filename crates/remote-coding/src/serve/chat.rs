@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 
-use protocol::{ChatCommand, ChatEvent, MAX_TEXT_CHARS};
+use protocol::{ChatCommand, ChatEvent, MAX_AUDIO_BYTES, MAX_TEXT_CHARS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
@@ -54,6 +54,12 @@ const MAX_PATH_BYTES: usize = 4096;
 
 /// What a phone is told when the service is not running.
 const NOT_RUNNING: &str = "O chat não está ligado neste PC: rode make online.";
+
+/// The longest recording, in base64 as it comes.
+pub(crate) const MAX_AUDIO_BASE64: usize = MAX_AUDIO_BYTES.div_ceil(3) * 4;
+
+/// The kinds of recording phones make; nothing else reaches the decoder.
+const AUDIO_TYPES: [&str; 3] = ["audio/webm", "audio/ogg", "audio/mp4"];
 
 /// An event and the one connection it is for (`None`: every phone).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -157,6 +163,34 @@ impl ChatHub {
         }
     }
 
+    /// Answers a command the service is not there to take: the questions
+    /// the app asks on its own (Whisper, the account) get a plain "none",
+    /// anything else the advice to switch the chat on.
+    fn not_running(&self, to: u64, command: &ChatCommand) {
+        let event = match command {
+            ChatCommand::VoiceStatus => ChatEvent::Voice {
+                whisper: false,
+                detail: NOT_RUNNING.to_owned(),
+            },
+            ChatCommand::Account => ChatEvent::Account {
+                email: None,
+                plan: None,
+                switching: false,
+                five_hour: None,
+                seven_day: None,
+                usage_at: None,
+            },
+            _ => {
+                self.refuse(to, NOT_RUNNING);
+                return;
+            }
+        };
+        let _ = self.events.send(Routed {
+            to: Some(to),
+            event,
+        });
+    }
+
     /// Tells one connection something went wrong with its command.
     fn refuse(&self, to: u64, message: &str) {
         let _ = self.events.send(Routed {
@@ -170,10 +204,16 @@ impl ChatHub {
 
 /// Adds `event` to the current chat's history: a new chat starts it over,
 /// text continuing an answer joins the text before it. Answers to one
-/// phone's question (folders, conversations, errors) are not the chat's.
+/// phone's question (folders, conversations, voice, account, errors) are
+/// not the chat's.
 fn remember(history: &mut Vec<ChatEvent>, event: &ChatEvent) {
     match event {
-        ChatEvent::Dirs { .. } | ChatEvent::Sessions { .. } | ChatEvent::Error { .. } => {}
+        ChatEvent::Dirs { .. }
+        | ChatEvent::Sessions { .. }
+        | ChatEvent::Voice { .. }
+        | ChatEvent::Transcript { .. }
+        | ChatEvent::Account { .. }
+        | ChatEvent::Error { .. } => {}
         ChatEvent::Opened { .. } => {
             history.clear();
             history.push(event.clone());
@@ -241,7 +281,43 @@ fn check(command: &ChatCommand) -> Result<(), String> {
                 return Err("pedido inválido".into());
             }
         }
-        ChatCommand::Interrupt | ChatCommand::Close => {}
+        ChatCommand::Transcribe { audio, mime } => {
+            if audio.is_empty() || audio.len() > MAX_AUDIO_BASE64 {
+                return Err("gravação vazia ou longa demais".into());
+            }
+            if !audio
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            {
+                return Err("gravação inválida".into());
+            }
+            let kind = mime.split(';').next().unwrap_or_default().trim();
+            if mime.len() > 100
+                || mime.chars().any(char::is_control)
+                || !AUDIO_TYPES.contains(&kind)
+            {
+                return Err("formato de áudio desconhecido".into());
+            }
+        }
+        ChatCommand::SwitchAccount { email: Some(email) } => {
+            let (user, domain) = email.split_once('@').unwrap_or_default();
+            let fine = |part: &str| {
+                !part.is_empty()
+                    && part.chars().all(|c| {
+                        c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-')
+                    })
+            };
+            if email.len() > 254 || !fine(user) || !fine(domain) || !domain.contains('.') {
+                return Err("e-mail inválido".into());
+            }
+        }
+        ChatCommand::Interrupt
+        | ChatCommand::SetMode { .. }
+        | ChatCommand::VoiceStatus
+        | ChatCommand::Account
+        | ChatCommand::RefreshUsage
+        | ChatCommand::SwitchAccount { email: None }
+        | ChatCommand::Close => {}
     }
     Ok(())
 }
@@ -257,6 +333,17 @@ pub(crate) fn describe(command: &ChatCommand) -> Value {
         }
         ChatCommand::Send { text } => json!({ "op": "send", "chars": text.chars().count() }),
         ChatCommand::Interrupt => json!({ "op": "interrupt" }),
+        ChatCommand::VoiceStatus => json!({ "op": "voice_status" }),
+        ChatCommand::Account => json!({ "op": "account" }),
+        ChatCommand::RefreshUsage => json!({ "op": "refresh_usage" }),
+        ChatCommand::SwitchAccount { email } => {
+            json!({ "op": "switch_account", "email": email })
+        }
+        // The size only: what was said stays out of the log.
+        ChatCommand::Transcribe { audio, .. } => {
+            json!({ "op": "transcribe", "bytes": audio.len() / 4 * 3 })
+        }
+        ChatCommand::SetMode { mode } => json!({ "op": "set_mode", "mode": mode }),
         ChatCommand::Answer { request_id, allow } => {
             json!({ "op": "answer", "request_id": request_id, "allow": allow })
         }
@@ -284,7 +371,7 @@ impl Link {
                     tokio::select! {
                         () = &mut wait => break,
                         command = self.commands.recv() => match command {
-                            Some((from, _)) => self.hub.refuse(from, NOT_RUNNING),
+                            Some((from, command)) => self.hub.not_running(from, &command),
                             None => return,
                         },
                     }
@@ -443,6 +530,19 @@ mod tests {
         }
         assert!(check(&ChatCommand::ListDirs { path: None }).is_ok());
         assert!(check(&ChatCommand::Interrupt).is_ok());
+        assert!(check(&ChatCommand::RefreshUsage).is_ok());
+    }
+
+    #[test]
+    fn a_usage_refresh_reaches_the_service_as_it_reads_it() {
+        assert_eq!(
+            serde_json::to_value(ChatCommand::RefreshUsage).ok(),
+            Some(json!({ "op": "refresh_usage" }))
+        );
+        assert_eq!(
+            describe(&ChatCommand::RefreshUsage),
+            json!({ "op": "refresh_usage" })
+        );
     }
 
     #[test]
@@ -451,5 +551,63 @@ mod tests {
             text: "minha senha é hunter2".into(),
         });
         assert_eq!(described, json!({ "op": "send", "chars": 21 }));
+        let described = describe(&ChatCommand::Transcribe {
+            audio: "AAAA".repeat(3),
+            mime: "audio/webm".into(),
+        });
+        assert_eq!(described, json!({ "op": "transcribe", "bytes": 9 }));
+    }
+
+    #[test]
+    fn only_plain_emails_go_to_the_sign_in() {
+        let switch = |email: &str| ChatCommand::SwitchAccount {
+            email: Some(email.into()),
+        };
+        assert!(check(&switch("me.work+claude@example.com.br")).is_ok());
+        assert!(check(&ChatCommand::SwitchAccount { email: None }).is_ok());
+        for bad in [
+            "",
+            "me",
+            "@example.com",
+            "me@",
+            "me@localhost",
+            "a@b@c.com",
+            "me@example.com --console",
+            "me@example.com\n",
+            "-me@example.com;rm",
+        ] {
+            assert!(check(&switch(bad)).is_err(), "{bad}");
+        }
+        assert!(check(&switch(&format!("{}@example.com", "a".repeat(250)))).is_err());
+    }
+
+    #[test]
+    fn only_recordings_of_a_known_type_and_size_pass() {
+        let recording = |audio: String, mime: &str| ChatCommand::Transcribe {
+            audio,
+            mime: mime.into(),
+        };
+        for good in [
+            recording("T2dnUw==".into(), "audio/webm;codecs=opus"),
+            recording("T2dnUw==".into(), "audio/ogg"),
+            recording("A".repeat(MAX_AUDIO_BASE64), "audio/mp4"),
+        ] {
+            assert!(check(&good).is_ok(), "{good:?}");
+        }
+        for bad in [
+            recording(String::new(), "audio/webm"),
+            recording("A".repeat(MAX_AUDIO_BASE64 + 4), "audio/webm"),
+            recording("T2dn\nUw==".into(), "audio/webm"),
+            recording("../../etc".into(), "audio/webm"),
+            recording("T2dnUw==".into(), "video/webm"),
+            recording("T2dnUw==".into(), "text/html"),
+            recording("T2dnUw==".into(), "audio/webm\n"),
+            recording(
+                "T2dnUw==".into(),
+                &format!("audio/webm;{}", "x".repeat(100)),
+            ),
+        ] {
+            assert!(check(&bad).is_err(), "{bad:?}");
+        }
     }
 }

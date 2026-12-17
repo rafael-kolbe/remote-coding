@@ -29,7 +29,23 @@ resume: string | null, } | { "op": "send",
 /**
  * At most [`MAX_TEXT_CHARS`] characters.
  */
-text: string, } | { "op": "interrupt" } | { "op": "answer", 
+text: string, } | { "op": "interrupt" } | { "op": "voice_status" } | { "op": "transcribe", 
+/**
+ * The recording, base64; at most [`MAX_AUDIO_BYTES`] decoded.
+ */
+audio: string, 
+/**
+ * Its type, as the phone recorded it (`audio/webm;codecs=opus`).
+ */
+mime: string, } | { "op": "account" } | { "op": "refresh_usage" } | { "op": "switch_account", 
+/**
+ * The other account's e-mail, filled in on the sign-in page.
+ */
+email: string | null, } | { "op": "set_mode", 
+/**
+ * The new mode.
+ */
+mode: ChatMode, } | { "op": "answer", 
 /**
  * The request.
  */

@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { type ChatState, applyEvent, folderName, initialChat, sessionDate, toolLabel, waiting } from "./chat";
+import {
+  type ChatState,
+  accountLines,
+  applyEvent,
+  folderName,
+  initialChat,
+  resetTime,
+  sessionDate,
+  toolLabel,
+  waiting,
+} from "./chat";
 import type { ChatEvent } from "./protocol/ChatEvent";
 
 const run = (events: ChatEvent[], from: ChatState = initialChat()): ChatState => events.reduce(applyEvent, from);
@@ -79,6 +89,12 @@ describe("labels", () => {
   });
 });
 
+describe("mode", () => {
+  it("follows the chat's mode as Claude Code reports it", () => {
+    expect(run([opened, { kind: "mode", mode: "auto" }]).mode).toBe("auto");
+  });
+});
+
 describe("sessionDate", () => {
   // Local times: the test reads the same in any time zone.
   const at = (year: number, month: number, day: number, hour = 12, minute = 0): number =>
@@ -95,5 +111,42 @@ describe("sessionDate", () => {
   it("leaves conversations out of the chat", () => {
     const state = run([opened]);
     expect(applyEvent(state, { kind: "sessions", cwd: "/home/me", sessions: [] })).toBe(state);
+  });
+});
+
+describe("accountLines", () => {
+  const at = (day: number, hour: number, minute = 0): number => new Date(2026, 11, day, hour, minute).getTime() / 1000;
+  const now = new Date(2026, 11, 17, 14, 0);
+  const account = {
+    kind: "account" as const,
+    email: "me@x.com",
+    plan: "pro",
+    switching: false,
+    five_hour: { percent: 79, resets_at: at(17, 16, 30) },
+    seven_day: { percent: 33, resets_at: at(18, 21) },
+    usage_at: at(17, 13, 55),
+  };
+
+  it("shows the account, each window with its reset, and when it was read", () => {
+    expect(accountLines(account, now)).toEqual([
+      "Claude: me@x.com · pro",
+      "5 h: 79% usado · renova 16:30",
+      "Semana: 33% usado · renova sex 21:00",
+      "(uso lido: 13:55)",
+    ]);
+  });
+
+  it("says when there is no usage yet, a sign-in under way, or no account", () => {
+    const fresh = { ...account, five_hour: null, seven_day: null, usage_at: null };
+    expect(accountLines(fresh, now)).toEqual(["Claude: me@x.com · pro", "Uso do plano: toque em ↻."]);
+    expect(accountLines({ ...account, switching: true }, now)).toEqual([
+      "Login em andamento: termine no navegador do PC.",
+    ]);
+    expect(accountLines({ ...fresh, email: null }, now)[0]).toMatch(/desconhecida/);
+  });
+
+  it("gives the reset's weekday only when it is not today", () => {
+    expect(resetTime(at(17, 9, 5), now)).toBe("09:05");
+    expect(resetTime(at(20, 9, 5), now)).toBe("dom 09:05");
   });
 });

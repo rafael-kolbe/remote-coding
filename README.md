@@ -93,7 +93,8 @@ On the phone:
 | Long press | Right click |
 | Two fingers: pinch / move together | Zoom / scroll on the PC |
 | One finger | Pan the view, or drag on the PC (✋ / ➤ button) |
-| Double tap | Fit the screen ↔ 100% |
+| Double tap | Double click |
+| ⛶ | Fit the whole screen again |
 | ⌨ | The phone's keyboard types on the PC |
 | 💬 | The chat with Claude (below) |
 | ⋯ | Full screen, switch between local and domain, sign out |
@@ -118,13 +119,27 @@ while you talk to it.
 - 🕘 lists the folder's conversations, newest first, including those
   started in a terminal or through Remote Control: tap one to continue it,
   with its last messages shown.
-- 🎤 dictates in Portuguese with Chrome's speech recognition (free, no
-  key): the words appear in the box as you speak, to check before sending.
-  Tap again to stop.
+- 🎤 dictates in Portuguese, by one of two engines, chosen in the ⋯ menu
+  under "Voz":
+  - **Whisper**, on the PC (the default once installed, `make whisper-install`):
+    tap to record, tap again (or send) to stop; the text lands in the box to
+    check. It runs on an NVIDIA card when there is one, else on the
+    processor (slower, a smaller model). It hears English terms in
+    Portuguese speech far better. Grey in the menu when not installed.
+  - **Google**, Chrome's speech recognition (free, no key, nothing to
+    install): the words appear as you speak. Tap again to stop.
 - Claude's answer appears as it is written; ■ stops it. Each permission
   request shows what Claude wants to do, with Permitir and Negar; one left
   unanswered is denied after 10 minutes. While the chat is hidden, 💬
   blinks when a request waits.
+
+The ⋯ menu also shows the Claude account the PC uses, its plan and how much
+of it is used (the 5-hour and the weekly window, with when each starts
+over; ↻ reads it again, without spending any of it).
+"Trocar conta do Claude" signs Claude Code in again: it opens the sign-in in
+the PC's browser, so the browser must be on the other claude.ai account (or
+give its email when asked); the open chat closes. The app's own sign-in does
+not change.
 
 Every phone signed in sees the same chat. In view-only mode
 (`make control-off`) the chat is off too.
@@ -171,8 +186,9 @@ taken as an instruction: the server says so to Claude.
 ### The chat
 
 What you type or say in the chat goes to Anthropic, like any Claude Code
-conversation (it is one, on your account). The microphone uses Chrome's
-speech recognition: the audio goes through Google. The audit log keeps
+conversation (it is one, on your account). With Whisper the audio goes to
+the PC and stays there (transcribed, then deleted); with Google, it goes
+through Google. The audit log keeps
 what was asked (open a folder, answer a request) and a message's length,
 never its text.
 
@@ -226,6 +242,7 @@ are stored only as hashes.
 | `make pair LOCAL=1 NAME=…` | Pair another phone through adb (`make pair` through the domain) |
 | `make audit [LINES=50]` | Last entries of the audit log |
 | `make totp-replace` | A new TOTP secret; the old one works until the new one is confirmed |
+| `make whisper-install` | Whisper for the 🎤, on the PC (a Python environment in `~/.local/share/remote-coding-whisper`, ~1.5 GB with the model; more with an NVIDIA card) |
 | `make remote-control-on [WORKDIR=…]` / `make remote-control-off` | Claude Code's Remote Control (the Claude app) as well, opening new sessions in `WORKDIR` / no longer |
 
 ## Develop

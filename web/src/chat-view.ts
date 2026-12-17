@@ -6,6 +6,7 @@ import {
   type ChatState,
   type Entry,
   MODE_LABELS,
+  accountLines,
   applyEvent,
   folderName,
   initialChat,
@@ -17,7 +18,16 @@ import type { ChatCommand } from "./protocol/ChatCommand";
 import type { ChatEvent } from "./protocol/ChatEvent";
 import type { ChatMode } from "./protocol/ChatMode";
 import type { SessionSummary } from "./protocol/SessionSummary";
-import { Dictation, browserRecognition } from "./voice";
+import {
+  Dictation,
+  type Engine,
+  Recording,
+  browserRecognition,
+  browserRecording,
+  engineInUse,
+  joinSpoken,
+  toBase64,
+} from "./voice";
 
 export interface ChatView {
   /** An event from the PC. */
@@ -28,6 +38,9 @@ export interface ChatHooks {
   /** Sends a chat command; false when it could not go (no connection,
    * control off), which the caller already told the person. */
   send(command: ChatCommand): boolean;
+  /** Sends a question the app asks on its own, saying nothing when it
+   * cannot go. */
+  ask(command: ChatCommand): void;
   /** The panel opened or closed: the screen's room changed. */
   layoutChanged(): void;
   /** A short message over the screen. */
@@ -123,7 +136,7 @@ export function setupChat(hooks: ChatHooks): ChatView {
   const panel = byId("chat", HTMLElement);
   const toolbarButton = byId("chat-button", HTMLButtonElement);
   const folder = byId("chat-folder", HTMLSpanElement);
-  const modeLabel = byId("chat-mode", HTMLSpanElement);
+  const modeButton = byId("chat-mode", HTMLButtonElement);
   const picker = byId("chat-picker", HTMLDivElement);
   const pickerPath = byId("picker-path", HTMLDivElement);
   const pickerList = byId("picker-list", HTMLDivElement);
@@ -136,6 +149,12 @@ export function setupChat(hooks: ChatHooks): ChatView {
   const input = byId("chat-input", HTMLTextAreaElement);
   const stop = byId("chat-stop", HTMLButtonElement);
   const mic = byId("chat-mic", HTMLButtonElement);
+  const voiceWhisper = byId("voice-whisper", HTMLButtonElement);
+  const voiceGoogle = byId("voice-google", HTMLButtonElement);
+  const voiceDetail = byId("voice-detail", HTMLParagraphElement);
+  const accountButton = byId("claude-account", HTMLButtonElement);
+  const accountDetail = byId("claude-account-detail", HTMLParagraphElement);
+  const usageRefresh = byId("claude-usage-refresh", HTMLButtonElement);
 
   let state: ChatState = initialChat();
   /** The entries drawn, and their elements, to redraw only what changed. */
@@ -153,6 +172,12 @@ export function setupChat(hooks: ChatHooks): ChatView {
     input.style.height = `${String(Math.min(input.scrollHeight, 120))}px`;
   }
 
+  // --- The microphone: Google in the browser, or Whisper on the PC. ---
+
+  const listening = (on: boolean): void => {
+    mic.classList.toggle("on", on);
+    mic.setAttribute("aria-pressed", String(on));
+  };
   const recognition = browserRecognition();
   const dictation =
     recognition === null
@@ -163,21 +188,116 @@ export function setupChat(hooks: ChatHooks): ChatView {
             input.value = text;
             fitInput();
           },
-          listening: (on) => {
-            mic.classList.toggle("on", on);
-            mic.setAttribute("aria-pressed", String(on));
+          listening,
+          failed: (message) => hooks.showError(message),
+        });
+  const devices = browserRecording();
+  /** A recording sent to the PC, its text not back yet. */
+  let transcribing = false;
+  const setTranscribing = (on: boolean): void => {
+    transcribing = on;
+    mic.classList.toggle("busy", on);
+    input.placeholder = on ? "Transcrevendo…" : "Mensagem para o Claude";
+  };
+  const recording =
+    devices === null
+      ? null
+      : new Recording(devices, {
+          listening,
+          recorded: (audio, mime) => {
+            setTranscribing(true);
+            void audio.arrayBuffer().then((buffer) => {
+              const audioText = toBase64(new Uint8Array(buffer));
+              if (!hooks.send({ op: "transcribe", audio: audioText, mime })) setTranscribing(false);
+            });
           },
           failed: (message) => hooks.showError(message),
         });
-  mic.hidden = dictation === null;
+  let whisper = { available: false, detail: "verificando…" };
+  const stored = localStorage.getItem("voice-engine");
+  let chosen: Engine | null = stored === "google" || stored === "whisper" ? stored : null;
+  const engine = (): Engine | null =>
+    engineInUse(chosen, dictation !== null, whisper.available && recording !== null);
+
+  function stopVoice(): void {
+    dictation?.stop();
+    recording?.stop();
+  }
+
+  function drawVoice(): void {
+    const using = engine();
+    mic.hidden = using === null;
+    mic.title = using === "whisper" ? "Falar (Whisper, no PC)" : "Falar (Google)";
+    voiceWhisper.disabled = !whisper.available || recording === null;
+    voiceGoogle.disabled = dictation === null;
+    for (const [button, name] of [
+      [voiceWhisper, "whisper"],
+      [voiceGoogle, "google"],
+    ] as const) {
+      button.classList.toggle("on", using === name);
+      button.setAttribute("aria-checked", String(using === name));
+    }
+    voiceDetail.textContent = whisper.available
+      ? `Whisper roda no PC (${whisper.detail}): o áudio não sai dele.`
+      : `Whisper: ${whisper.detail}`;
+  }
+  drawVoice();
+
+  for (const [button, name] of [
+    [voiceWhisper, "whisper"],
+    [voiceGoogle, "google"],
+  ] as const) {
+    button.addEventListener("click", () => {
+      stopVoice();
+      chosen = name;
+      localStorage.setItem("voice-engine", name);
+      drawVoice();
+    });
+  }
+
   mic.addEventListener("click", () => {
-    if (dictation === null) return;
-    if (dictation.active) dictation.stop();
-    else dictation.start();
+    if (transcribing) return;
+    if (engine() === "whisper" && recording !== null) {
+      if (recording.active) recording.stop();
+      else void recording.start();
+    } else if (dictation !== null) {
+      if (dictation.active) dictation.stop();
+      else dictation.start();
+    }
+  });
+
+  // --- The PC's Claude account. ---
+
+  accountButton.addEventListener("click", () => {
+    const go = window.confirm(
+      "Trocar a conta do Claude neste PC?\n\n" +
+        "O login abre no navegador do PC: termine por lá, pela tela. Ele entra com a conta " +
+        "logada no claude.ai desse navegador; para outra, saia dela no navegador antes, " +
+        "ou informe o e-mail a seguir.\n\n" +
+        "Todo o Claude Code do PC passa para a conta nova, e o chat aberto se encerra.",
+    );
+    if (!go) return;
+    const email = window.prompt("E-mail da outra conta (opcional):", "");
+    if (email === null) return;
+    const typed = email.trim();
+    hooks.send({ op: "switch_account", email: typed === "" ? null : typed });
+  });
+
+  // Spins until the new usage (or an error) comes back.
+  usageRefresh.addEventListener("click", () => {
+    if (usageRefresh.classList.contains("busy")) return;
+    if (hooks.send({ op: "refresh_usage" })) usageRefresh.classList.add("busy");
+  });
+
+  // Fresh answers each time the menu opens.
+  byId("menu-button", HTMLButtonElement).addEventListener("click", () => {
+    hooks.ask({ op: "voice_status" });
+    hooks.ask({ op: "account" });
   });
 
   function setShown(shown: boolean): void {
-    if (!shown) dictation?.stop();
+    if (!shown) stopVoice();
+    else hooks.ask({ op: "voice_status" });
     panel.hidden = !shown;
     document.body.classList.toggle("chatting", shown);
     toolbarButton.classList.toggle("on", shown);
@@ -324,7 +444,8 @@ export function setupChat(hooks: ChatHooks): ChatView {
 
     folder.textContent = state.cwd === null ? "Chat" : folderName(state.cwd);
     folder.title = state.cwd ?? "";
-    modeLabel.textContent = state.mode === null ? "" : MODE_LABELS[state.mode];
+    modeButton.hidden = !state.open || state.mode === null;
+    modeButton.textContent = state.mode === null ? "" : MODE_LABELS[state.mode];
     stop.hidden = !state.busy;
     toolbarButton.classList.toggle("alert", waiting(state) > 0);
   }
@@ -348,10 +469,22 @@ export function setupChat(hooks: ChatHooks): ChatView {
     hooks.send({ op: "open", cwd: pickerFolder, mode: pickerMode.value as ChatMode, resume: null });
   });
   pickerEnd.addEventListener("click", () => hooks.send({ op: "close" }));
+  // The chat open takes the new mode at once; a new one starts with it too.
+  const setMode = (mode: ChatMode): void => {
+    if (state.open && mode !== state.mode) hooks.send({ op: "set_mode", mode });
+  };
+  modeButton.addEventListener("click", () => setMode(state.mode === "auto" ? "ask" : "auto"));
+  pickerMode.addEventListener("change", () => setMode(pickerMode.value as ChatMode));
   stop.addEventListener("click", () => hooks.send({ op: "interrupt" }));
 
   function submit(): void {
-    // What was heard so far goes; nothing said after it lands in the next message.
+    // What was heard so far goes; nothing said after it lands in the next
+    // message. A recording for Whisper is sent to it instead: its text comes
+    // back to the box, to send then.
+    if (recording?.active === true) {
+      recording.stop();
+      return;
+    }
     dictation?.stop();
     const text = input.value.trim();
     if (text === "") return;
@@ -378,7 +511,7 @@ export function setupChat(hooks: ChatHooks): ChatView {
   // Grows with the message, up to a few lines. Typing stops the dictation,
   // which would otherwise write over the fix (only typing fires "input").
   input.addEventListener("input", () => {
-    dictation?.stop();
+    stopVoice();
     fitInput();
   });
 
@@ -392,10 +525,38 @@ export function setupChat(hooks: ChatHooks): ChatView {
         drawSessions(event.cwd, event.sessions);
         return;
       }
+      if (event.kind === "voice") {
+        whisper = { available: event.whisper, detail: event.detail };
+        drawVoice();
+        return;
+      }
+      if (event.kind === "transcript") {
+        setTranscribing(false);
+        if (event.text === "") hooks.showError("Não ouvi nada.");
+        else {
+          input.value = joinSpoken(input.value, event.text);
+          fitInput();
+        }
+        return;
+      }
+      if (event.kind === "account") {
+        usageRefresh.classList.remove("busy");
+        accountButton.disabled = event.switching;
+        accountDetail.replaceChildren(
+          ...accountLines(event, new Date()).flatMap((line, i) => [
+            ...(i > 0 ? [document.createElement("br")] : []),
+            document.createTextNode(line),
+          ]),
+        );
+        return;
+      }
+      if (event.kind === "error" && transcribing) setTranscribing(false);
+      if (event.kind === "error") usageRefresh.classList.remove("busy");
       if (event.kind === "error") hooks.showError(event.message);
       if (event.kind === "closed" && event.reason !== null) hooks.showError(`Chat encerrado: ${event.reason}`);
       const wasOpen = state.open;
       state = applyEvent(state, event);
+      if ((event.kind === "opened" || event.kind === "mode") && state.mode !== null) pickerMode.value = state.mode;
       if (event.kind === "opened") {
         drawn = [];
         elements = [];

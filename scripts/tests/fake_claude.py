@@ -8,6 +8,12 @@ message asks for. Writes its arguments and folder to $FAKE_CLAUDE_LOG.
   allowed, says it could not when denied.
 - "long": text pieces until interrupted.
 - "exit": says why on stderr and exits.
+- A permission mode change: confirmed, and said in a status line.
+- `get_usage`: the plan's windows (none when $FAKE_CLAUDE_USAGE is "none"),
+  before any message, as Claude Code answers it.
+- `auth status --json` / `auth login [--email e]`: the account kept in
+  $FAKE_CLAUDE_ACCOUNT (a file); a login signs in to `e` (or "other@x.com"),
+  and fails when the file says "fail-login".
 """
 
 import json
@@ -32,15 +38,51 @@ def result(error=False):
          "is_error": error, "result": "" if error else "ok", "session_id": SESSION})
 
 
+def auth(args):
+    path = os.environ["FAKE_CLAUDE_ACCOUNT"]
+    account = open(path).read().strip() if os.path.exists(path) else "me@x.com"
+    if args[:2] == ["auth", "status"]:
+        print(json.dumps({"loggedIn": True, "email": account, "planTier": "pro"}))
+        return 0
+    if account == "fail-login":
+        print("Login failed: the browser was closed", file=sys.stderr)
+        return 1
+    email = args[args.index("--email") + 1] if "--email" in args else "other@x.com"
+    with open(path, "w") as file:
+        file.write(email)
+    print("Login successful.")
+    return 0
+
+
 def main():
+    if sys.argv[1:2] == ["auth"]:
+        sys.exit(auth(sys.argv[1:]))
     with open(os.environ["FAKE_CLAUDE_LOG"], "a") as log:
         log.write(json.dumps({"args": sys.argv[1:], "cwd": os.getcwd()}) + "\n")
     for line in sys.stdin:
         message = json.loads(line)
+        request = message.get("request") or {}
+        if message["type"] == "control_request" and request.get("subtype") == "set_permission_mode":
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": message["request_id"],
+                                                          "response": {"mode": request["mode"]}}})
+            out({"type": "system", "subtype": "status", "status": None, "permissionMode": request["mode"]})
+            continue
+        if message["type"] == "control_request" and request.get("subtype") == "get_usage":
+            available = os.environ.get("FAKE_CLAUDE_USAGE") != "none"
+            limits = {"five_hour": {"utilization": 86, "resets_at": "2026-12-17T22:30:00+00:00"},
+                      "seven_day": {"utilization": 35.4, "resets_at": "2026-12-23T21:00:00+00:00"},
+                      "seven_day_opus": None}
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": message["request_id"],
+                 "response": {"subscription_type": "pro", "rate_limits_available": available,
+                              "rate_limits": limits if available else None}}})
+            continue
         if message["type"] != "user":
             continue
         text = message["message"]["content"]
         out({"type": "system", "subtype": "init", "session_id": SESSION})
+        out({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "unifiedWindows": {
+            "five_hour": {"utilization": 0.79, "resetsAt": 1797546600},
+            "seven_day": {"utilization": 0.334, "resetsAt": 1798059600}}}})
         if text == "oi":
             piece("Ol")
             piece("á!")
