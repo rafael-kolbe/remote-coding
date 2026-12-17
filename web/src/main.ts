@@ -497,7 +497,31 @@ loginForm.addEventListener("submit", (event) => {
   });
 });
 
+const menuButton = element("menu-button", HTMLButtonElement);
+const menu = element("menu", HTMLDivElement);
+
+let menuOpen = false;
+
+function setMenu(open: boolean): void {
+  menuOpen = open;
+  menu.hidden = !open;
+  menuButton.setAttribute("aria-expanded", String(open));
+}
+
+menuButton.addEventListener("click", () => setMenu(!menuOpen));
+// Any touch elsewhere closes it without doing anything.
+document.addEventListener(
+  "pointerdown",
+  (event) => {
+    if (menuOpen && !(event.target instanceof Node && element("menu-wrap", HTMLDivElement).contains(event.target))) {
+      setMenu(false);
+    }
+  },
+  { capture: true },
+);
+
 element("logout", HTMLButtonElement).addEventListener("click", () => {
+  setMenu(false);
   stopStreaming();
   void api.logout().then(() => refresh(endMessage("logged_out")));
 });

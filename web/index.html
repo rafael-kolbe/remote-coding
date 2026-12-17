@@ -31,7 +31,14 @@
       </form>
     </section>
     <nav id="toolbar">
-      <button id="logout" type="button" title="Sair" aria-label="Sair">⏻</button>
+      <!-- Signing out sits behind a menu: one stray tap must not end the
+           session. -->
+      <div id="menu-wrap">
+        <button id="menu-button" type="button" title="Menu" aria-label="Menu" aria-haspopup="menu" aria-expanded="false">⋯</button>
+        <div id="menu" role="menu" hidden>
+          <button id="logout" type="button" role="menuitem">Sair</button>
+        </div>
+      </div>
       <button id="kbd" type="button" title="Teclado">⌨</button>
       <button id="dbl" type="button" title="Próximo toque é clique duplo">2×</button>
       <button id="esc" type="button" title="Esc">Esc</button>
