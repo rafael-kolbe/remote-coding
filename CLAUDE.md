@@ -48,6 +48,7 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | PWA: touch gestures (tap, long press, pinch, two-finger scroll) | `web/src/gestures.ts` |
 | PWA: phone keyboard and scroll to input messages | `web/src/input.ts` |
 | PWA: WebSocket and reconnection | `web/src/connection.ts` |
+| PWA: reload into a new build after a deploy | `web/src/update.ts` |
 | PWA: DOM wiring (no logic worth testing) | `web/src/main.ts`, `web/index.html`, `web/src/style.css` |
 | PWA: install and offline shell | `web/public/manifest.webmanifest`, `web/public/sw.js` |
 | Auth (pairing, TOTP, device tokens, Access JWT, sessions, audit) *(phase 3)* | `crates/remote-coding/src/auth/` |

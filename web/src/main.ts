@@ -5,6 +5,7 @@
 import "./style.css";
 import { Connection, type Status } from "./connection";
 import { type Gesture, Gestures } from "./gestures";
+import { newBuildServed } from "./update";
 import { ScrollAccumulator, keyCombination, textMessages } from "./input";
 import type { ClientMessage } from "./protocol/ClientMessage";
 import {
@@ -124,7 +125,23 @@ function showError(message: string): void {
   }, 3000);
 }
 
+/** This page's script: names the build, to notice a newer one. */
+const runningBuild = document.querySelector<HTMLScriptElement>('script[type="module"]')?.getAttribute("src") ?? null;
+let everOpen = false;
+
 function setStatus(value: Status): void {
+  if (value === "open" && everOpen && runningBuild !== null) {
+    // Back after a drop, perhaps a deploy: reload if the build changed.
+    void newBuildServed(runningBuild, () =>
+      fetch("/", { cache: "no-store" }).then((response) => {
+        if (!response.ok) throw new Error(`index: ${String(response.status)}`);
+        return response.text();
+      }),
+    ).then((changed) => {
+      if (changed) location.reload();
+    });
+  }
+  if (value === "open") everOpen = true;
   status.className = value;
   status.textContent = value === "open" ? "" : value === "connecting" ? "conectando…" : "desconectado";
   if (value === "open") {
