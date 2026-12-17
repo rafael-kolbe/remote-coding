@@ -113,7 +113,10 @@ taken as an instruction: the server says so to Claude.
   like any tool result, with everything visible on the screen. Close or
   minimize what should not be seen before asking Claude to use the desktop.
   `make install` says this and asks you to accept it before giving Claude
-  Code the desktop tools.
+  Code the desktop tools. Not accepting it, you can still install without
+  them: Claude then never sees or touches your desktop (it keeps the
+  terminal and files, as in any Claude Code session), and you use the
+  screen through the app by hand. `make mcp-register` turns them on later.
 - **They stay on your disk.** Claude Code saves every screenshot next to the
   session's transcript, in
   `~/.claude/projects/<folder>/<session>/tool-results/mcp-desktop-blob-*.png`,

@@ -369,8 +369,7 @@ class Step:
     # Asked before the automatic way; None runs it without asking.
     consent: str | None = None
     # When the person says no to `consent`: "manual" shows the way by hand
-    # (they may prefer it), "stop" ends the install (they did not accept
-    # what the step means), "skip" goes on without it (an extra).
+    # (they may prefer it), "skip" goes on without it (an extra).
     on_decline: str = "manual"
     # Said when the step is skipped: how to do it later.
     later: str = ""
@@ -392,8 +391,6 @@ def run_step(system: System, step: Step) -> bool:
             system.say(f"  ✅ {step.name}.")
             return True
         system.say(f"\n  ⚠️  {step.name}: não deu certo do jeito automático.")
-    elif step.on_decline == "stop":
-        return False
     elif step.on_decline == "skip":
         system.say(f"  {step.name}: pulado. {step.later}".rstrip())
         return True
@@ -481,16 +478,41 @@ print vai para a Anthropic junto com a conversa, como qualquer resultado de
 ferramenta, com tudo o que estiver visível: mensagens, e-mails, senhas na tela,
 dados de outras pessoas. Antes de pedir algo no desktop, feche ou minimize o
 que não deve ser visto. Os prints também ficam salvos neste PC (o próximo
-passo oferece apagá-los sozinho)."""
+passo oferece apagá-los sozinho).
+
+Se não quiser, dá para instalar sem as ferramentas de desktop."""
+
+WITHOUT_DESKTOP = """Sem as ferramentas de desktop, o Claude não tira prints nem mexe no seu
+computador por você: nada da sua tela vai para a Anthropic. A única perda: ao
+pedir algo pelo app do Claude, ele não consegue clicar nem digitar no
+desktop. Você continua vendo e controlando a tela pelo app remote-coding, com
+as suas mãos; e o Claude continua com o terminal e os arquivos, como em
+qualquer sessão do Claude Code."""
+
+LATER_DESKTOP = """Para ligar as ferramentas de desktop depois, já sabendo do aviso:
+  make mcp-register"""
+
+
+def desktop_choice(system: System) -> str:
+    """The privacy notice, before Claude Code gets the desktop tools: "with"
+    (accepted), "without" (the install goes on with the tools off), or "stop".
+    Already registered means accepted on an earlier run."""
+    if mcp_registered(system):
+        return "with"
+    system.say(f"\n{PRIVACY}")
+    if system.ask("\nEntendi que os prints da tela vão para a Anthropic. Ligar as ferramentas de desktop?"):
+        return "with"
+    system.say(f"\n{WITHOUT_DESKTOP}")
+    if system.ask("\nContinuar a instalação sem as ferramentas de desktop?"):
+        return "without"
+    return "stop"
+
 
 MCP_STEP = Step(
     "Ferramentas de desktop no Claude Code",
     done=mcp_registered,
     auto=lambda system: make(system, "mcp-register"),
-    intro=PRIVACY,
-    consent="Entendi que os prints da tela vão para a Anthropic. Registrar as ferramentas de desktop?",
-    # Not accepting this is not a step to do by hand: the install ends here.
-    on_decline="stop",
+    # The notice and the consent come before, in `desktop_choice`.
     manual="""  Num terminal:
     claude mcp add --scope user desktop -- docker exec -i remote-coding remote-coding mcp
   Confira com: claude mcp get desktop""",
@@ -747,15 +769,28 @@ def main(system: System) -> int:
         return 1
 
     system.say("\n2. Configurando (cada passo pergunta antes):")
-    steps = [CONTAINER_STEP, SERVICES_STEP, MCP_STEP, CLEANUP_STEP, TOTP_STEP]
+    stopped = "\nParei aqui. Rode make install de novo para continuar: o que já foi feito é pulado."
+    for step in (CONTAINER_STEP, SERVICES_STEP):
+        if not run_step(system, step):
+            system.say(stopped)
+            return 1
+    desktop = desktop_choice(system)
+    if desktop == "stop":
+        system.say(stopped)
+        return 1
+    # Without the tools no screenshot is ever taken: nothing to clean up.
+    steps = [MCP_STEP, CLEANUP_STEP] if desktop == "with" else []
+    steps.append(TOTP_STEP)
     if android:
         steps += [PHONE_STEP, APP_STEP]
     for step in steps:
         if not run_step(system, step):
-            system.say("\nParei aqui. Rode make install de novo para continuar: o que já foi feito é pulado.")
+            system.say(stopped)
             return 1
 
     system.say(ONLINE)
+    if desktop == "without":
+        system.say(f"\nAs ferramentas de desktop ficaram desligadas. {LATER_DESKTOP}")
     if system.ask("\nLigar agora (make online)?"):
         make(system, "online")
     if android:

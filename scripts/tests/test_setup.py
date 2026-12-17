@@ -312,17 +312,28 @@ class StepTest(unittest.TestCase):
 
 
 class PrivacyAndCleanupTest(unittest.TestCase):
-    def test_the_desktop_tools_come_with_the_privacy_notice(self):
-        self.assertIn("Anthropic", setup.MCP_STEP.intro)
-        self.assertIn("Anthropic", setup.MCP_STEP.consent)
-
-    def test_not_accepting_the_notice_ends_the_install_without_registering(self):
+    def test_the_notice_is_shown_and_accepting_it_turns_the_tools_on(self):
         system = FakeSystem()
-        system.answers = [False]
-        self.assertFalse(setup.run_step(system, setup.MCP_STEP))
+        system.answers = [True]
+        self.assertEqual(setup.desktop_choice(system), "with")
         self.assertIn("Anthropic", system.output())
-        self.assertFalse(any(command[:1] == ("make",) for command in system.ran))
-        self.assertNotIn("claude mcp add", system.output(), "no way around it by hand")
+
+    def test_declining_offers_to_go_on_without_the_tools_and_says_what_is_lost(self):
+        system = FakeSystem()
+        system.answers = [False, True]
+        self.assertEqual(setup.desktop_choice(system), "without")
+        self.assertIn("não consegue clicar nem digitar", system.output())
+
+    def test_declining_both_stops(self):
+        system = FakeSystem()
+        system.answers = [False, False]
+        self.assertEqual(setup.desktop_choice(system), "stop")
+
+    def test_already_registered_means_accepted_before(self):
+        system = FakeSystem()
+        system.responses[("claude", "mcp", "get")] = (0, "desktop\n")
+        self.assertEqual(setup.desktop_choice(system), "with")
+        self.assertNotIn("Anthropic", system.output(), "not asked again")
 
     def test_the_cleanup_is_offered_and_installed_on_a_yes(self):
         system = FakeSystem()
@@ -392,6 +403,50 @@ class MainTest(unittest.TestCase):
         system.answers = [False]
         self.assertEqual(setup.main(system), 0)
         self.assertFalse([command for command in system.ran if command[0] in ("make", "sudo")])
+
+    def fresh_machine_until_the_phone(self) -> FakeSystem:
+        """Container and units done; the tools not registered; the phone's
+        steps already done, so the run ends without real adb."""
+        system = self.done_machine()
+        system.responses[("claude", "mcp", "get")] = (1, "")
+        system.responses[("systemctl", "--user", "is-enabled")] = (1, "disabled\n")
+        return system
+
+    def test_without_the_desktop_tools_the_install_goes_on_and_registers_nothing(self):
+        system = self.fresh_machine_until_the_phone()
+        system.choices = [0]
+        # The notice: no; go on without: yes; switch on now: no.
+        system.answers = [False, True, False]
+        self.assertEqual(setup.main(system), 0)
+        self.assertNotIn(("make", "mcp-register"), system.ran)
+        self.assertNotIn(("make", "cleanup-install"), system.ran, "no screenshots, nothing to clean")
+        self.assertIn("make mcp-register", system.output(), "says how to turn them on later")
+
+    def test_accepting_the_notice_registers_the_tools_and_offers_the_cleanup(self):
+        system = self.fresh_machine_until_the_phone()
+        original = system.interactive
+
+        def registers(*command):
+            if command == ("make", "mcp-register"):
+                system.responses[("claude", "mcp", "get")] = (0, "desktop\n")
+            if command == ("make", "cleanup-install"):
+                system.responses[("systemctl", "--user", "is-enabled")] = (0, "enabled\n")
+            return original(*command)
+
+        system.interactive = registers
+        system.choices = [0]
+        # The notice: yes; the cleanup: yes; switch on now: no.
+        system.answers = [True, True, False]
+        self.assertEqual(setup.main(system), 0)
+        self.assertIn(("make", "mcp-register"), system.ran)
+        self.assertIn(("make", "cleanup-install"), system.ran)
+
+    def test_declining_everything_stops_the_install(self):
+        system = self.fresh_machine_until_the_phone()
+        system.choices = [0]
+        system.answers = [False, False]
+        self.assertEqual(setup.main(system), 1)
+        self.assertNotIn(("make", "mcp-register"), system.ran)
 
     def test_iphone_skips_the_local_way_and_points_to_the_domain(self):
         system = self.done_machine()

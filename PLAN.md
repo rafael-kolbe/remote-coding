@@ -276,8 +276,11 @@ no Cloudflare: o caminho principal é o local (adb); o domínio fica opcional.
   container está de pé, o celular aparece no adb…).
 - **Privacidade dos prints:** antes de registrar as ferramentas de desktop,
   o instalador avisa que cada print vai para a Anthropic junto com a
-  conversa, com tudo o que estiver na tela, e só segue se a pessoa aceitar
-  (recusar encerra a instalação, sem caminho à mão).
+  conversa, com tudo o que estiver na tela. Se a pessoa não aceitar, pergunta
+  se quer seguir sem as ferramentas de desktop (a única perda: o Claude não
+  clica nem digita no PC; ela usa a tela pelo app, à mão). Seguindo, nada é
+  registrado e a limpeza nem é oferecida; `make mcp-register` liga depois.
+  Recusando as duas, a instalação para.
 - **Limpeza dos prints:** o Claude Code guarda cada print no disco
   (`~/.claude/projects/*/*/tool-results/mcp-desktop-blob-*.png`) e nunca
   apaga. O instalador explica e oferece `make cleanup-install`: um timer de
@@ -355,7 +358,7 @@ iguais: nada das fases 1–4 se perde.
 | Instalador pede o "sim" a cada mudança e nunca mexe em permissão do sistema | É o PC da pessoa: diagnóstico primeiro, sem mudar nada; `sudo` só depois de perguntar; grupo `docker` e sessão Xorg só explicados. |
 | Vigia do celular no PC, por mDNS, parte do `make online` | A Depuração sem fio muda de porta e cai com o Wi-Fi; reconectar sozinho é a primeira medida, e o `adb reverse` some quando o adb reinicia. O vigia trabalha com qualquer aparelho conectado e já pareado (o `adb connect` por TLS só aceita pareados), sem guardar estado. Para com o `make offline`. |
 | Imagem pronta por versão no GHCR; build local como reserva e para quem desenvolve | Instalar sem Rust nem Node e sem minutos de compilação; a imagem de uma versão nunca muda, então é baixada uma vez. Sem imagem (antes da primeira release, sem rede), o build local de sempre. |
-| Aviso de que os prints vão para a Anthropic é condição para instalar as ferramentas de desktop; limpeza dos prints oferecida, não imposta | Pedido do Rafael, por privacidade: a pessoa precisa saber que a tela dela sai do PC. A limpeza mexe em arquivos do Claude Code, então pede permissão. O timer fica habilitado (diferente do liga/desliga): só apaga arquivos velhos. |
+| Aviso de que os prints vão para a Anthropic é condição para as ferramentas de desktop, não para o resto; limpeza dos prints oferecida, não imposta | Pedido do Rafael, por privacidade: a pessoa precisa saber que a tela dela sai do PC; quem não aceitar ainda usa a tela pelo app, sem o Claude no desktop. A limpeza mexe em arquivos do Claude Code, então pede permissão. O timer fica habilitado (diferente do liga/desliga): só apaga arquivos velhos. |
 
 ## Em aberto
 
