@@ -236,7 +236,7 @@ Cada fase termina com tudo testado, documentado e `make check` verde.
   local; daemon que se recusa a subir sem Access fora do loopback; ping a
   cada 30 s com a tela parada.
 
-### Fase 5 — Para outras pessoas (em andamento)
+### Fase 5 — Para outras pessoas ✅ (v1.1.0, primeira versão pública)
 Qualquer pessoa com Linux em X11 instala no próprio PC, sem domínio nem conta
 no Cloudflare: o caminho principal é o local (adb); o domínio fica opcional.
 

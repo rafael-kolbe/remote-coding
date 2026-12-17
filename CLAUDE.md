@@ -22,9 +22,10 @@ sessions, revocation, view-only, audit) done, in use on the phone. Phase 4
 (access from outside: Cloudflare Access checked again by the daemon, the
 tunnel route and nginx in `my-server`, the local way through a unix socket,
 `make online` / `make offline`) done: Access and the tunnel set up and
-checked from outside. This is version 1.0.0. Phase 5 (for other people:
+checked from outside (version 1.0.0). Phase 5 (for other people:
 `make install`, the guided install; adb as the main way, the domain
-optional; the phone's watcher that reconnects it) in progress.
+optional; the phone's watcher that reconnects it; the ready-made image)
+done: version 1.1.0, the first public one.
 `README.md` is the GitHub front page: what it does, install, switch on.
 
 The hooks in `.claude/settings.json` run only when Claude Code is started in
