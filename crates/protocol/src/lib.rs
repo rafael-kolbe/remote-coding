@@ -135,6 +135,95 @@ pub enum ServerMessage {
         /// What went wrong, for the person holding the phone.
         message: String,
     },
+    /// Whether the phone may control the desktop or only watch it: sent
+    /// first, and whenever it is switched on the PC.
+    Control {
+        /// True when input messages are acted on.
+        allowed: bool,
+    },
+    /// The session is over; the server closes the connection next. The
+    /// phone must sign in again (or pair again, if revoked) rather than
+    /// reconnect.
+    Ended {
+        /// Why.
+        reason: EndReason,
+    },
+}
+
+/// Why a session ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum EndReason {
+    /// The device was revoked on the PC.
+    Revoked,
+    /// The session reached its lifetime.
+    Expired,
+    /// The phone signed out.
+    LoggedOut,
+}
+
+/// What `GET /api/session` answers: where the phone stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SessionStatus {
+    /// What the phone must do next.
+    pub state: SessionState,
+    /// While sign-in is blocked after too many failures: seconds left.
+    pub locked_seconds: Option<u32>,
+}
+
+/// The steps from a new phone to the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum SessionState {
+    /// No valid device token: pair first (a QR code shown on the PC).
+    Unpaired,
+    /// Paired, but the PC has no TOTP secret yet: set it up on the PC.
+    TotpMissing,
+    /// Paired: a TOTP code opens a session.
+    SignIn,
+    /// Signed in: the stream may be opened.
+    Ready,
+}
+
+/// Body of `POST /api/pair` and `POST /api/login`: the pairing code from
+/// the QR, or the TOTP code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodeRequest {
+    /// The code.
+    pub code: String,
+}
+
+/// Body of a refused `/api/` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ApiError {
+    /// What went wrong.
+    pub error: ApiErrorKind,
+    /// For [`ApiErrorKind::Locked`]: seconds until it may be tried again.
+    pub locked_seconds: Option<u32>,
+}
+
+/// The reasons an `/api/` request is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ApiErrorKind {
+    /// Wrong, expired or already used code.
+    BadCode,
+    /// Too many failures: blocked for a while.
+    Locked,
+    /// No valid device token.
+    Unpaired,
+    /// No TOTP secret on the PC yet.
+    TotpMissing,
+    /// The request itself was malformed.
+    BadRequest,
+    /// The PC could not save or read its state.
+    Internal,
 }
 
 #[cfg(test)]
@@ -201,5 +290,34 @@ mod tests {
         })
         .unwrap();
         assert_eq!(error, json!({"type": "error", "message": "x"}));
+        let ended = serde_json::to_value(ServerMessage::Ended {
+            reason: EndReason::LoggedOut,
+        })
+        .unwrap();
+        assert_eq!(ended, json!({"type": "ended", "reason": "logged_out"}));
+        let control = serde_json::to_value(ServerMessage::Control { allowed: false }).unwrap();
+        assert_eq!(control, json!({"type": "control", "allowed": false}));
+    }
+
+    #[test]
+    fn api_bodies_use_snake_case_names() {
+        let status = SessionStatus {
+            state: SessionState::TotpMissing,
+            locked_seconds: None,
+        };
+        assert_eq!(
+            serde_json::to_value(status).unwrap(),
+            json!({"state": "totp_missing", "locked_seconds": null})
+        );
+        let error = ApiError {
+            error: ApiErrorKind::Locked,
+            locked_seconds: Some(30),
+        };
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            json!({"error": "locked", "locked_seconds": 30})
+        );
+        let request: CodeRequest = serde_json::from_value(json!({"code": "123456"})).unwrap();
+        assert_eq!(request.code, "123456");
     }
 }

@@ -3,7 +3,7 @@
 
 use std::io::Cursor;
 
-use image::{ImageBuffer, Rgb, RgbImage, codecs::jpeg::JpegEncoder, imageops};
+use image::{ImageBuffer, Rgb, RgbImage, imageops};
 
 use crate::{Error, Result, ScaledView, Size};
 
@@ -99,18 +99,44 @@ impl Frame {
     ///
     /// # Errors
     ///
-    /// [`Error::Encode`] if the encoder fails (it only does on I/O errors,
-    /// which an in-memory buffer does not have).
+    /// [`Error::Encode`] if the encoder fails: on I/O errors, which an
+    /// in-memory buffer does not have, or for a side over 65535 pixels
+    /// (JPEG's limit).
     pub fn encode(&self, format: ImageFormat) -> Result<Vec<u8>> {
-        let mut bytes = Cursor::new(Vec::new());
+        let encode_error = |error: &dyn std::fmt::Display| Error::Encode(error.to_string());
         match format {
-            ImageFormat::Png => self.image.write_to(&mut bytes, image::ImageFormat::Png)?,
+            ImageFormat::Png => {
+                let mut bytes = Cursor::new(Vec::new());
+                self.image
+                    .write_to(&mut bytes, image::ImageFormat::Png)
+                    .map_err(|error| encode_error(&error))?;
+                Ok(bytes.into_inner())
+            }
             ImageFormat::Jpeg { quality } => {
-                JpegEncoder::new_with_quality(&mut bytes, quality.clamp(1, 100))
-                    .encode_image(&self.image)?;
+                let side = |value: u32| {
+                    u16::try_from(value)
+                        .map_err(|_| Error::Encode(format!("{value} px is too big for a JPEG")))
+                };
+                let (width, height) = (side(self.size.width())?, side(self.size.height())?);
+                // jpeg-encoder with SIMD: about 3 times faster than the
+                // `image` crate's encoder, which made encoding most of the
+                // time of a streamed frame. 4:2:0 chroma: text is mostly
+                // brightness edges, which keep full resolution, and frames
+                // come out smaller and faster than 4:4:4.
+                let mut bytes = Vec::new();
+                let mut encoder = jpeg_encoder::Encoder::new(&mut bytes, quality.clamp(1, 100));
+                encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
+                encoder
+                    .encode(
+                        self.image.as_raw(),
+                        width,
+                        height,
+                        jpeg_encoder::ColorType::Rgb,
+                    )
+                    .map_err(|error| encode_error(&error))?;
+                Ok(bytes)
             }
         }
-        Ok(bytes.into_inner())
     }
 }
 

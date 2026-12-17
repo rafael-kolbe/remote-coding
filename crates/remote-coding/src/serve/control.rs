@@ -84,3 +84,59 @@ const fn scroll_direction(direction: Direction) -> input::ScrollDirection {
         Direction::Right => input::ScrollDirection::Right,
     }
 }
+
+/// What the audit log keeps of an input message: what kind, and where. Of
+/// typed text only its length: the PC's passwords are typed this way too.
+pub(crate) fn describe(message: &ClientMessage) -> serde_json::Value {
+    use serde_json::json;
+    match message {
+        ClientMessage::Configure { .. } => json!({ "kind": "configure" }),
+        ClientMessage::Move { x, y } => json!({ "kind": "move", "x": x, "y": y }),
+        ClientMessage::Click {
+            x,
+            y,
+            button,
+            count,
+        } => json!({ "kind": "click", "x": x, "y": y, "button": button, "count": count }),
+        ClientMessage::Scroll {
+            x,
+            y,
+            direction,
+            amount,
+        } => json!({ "kind": "scroll", "x": x, "y": y, "direction": direction, "amount": amount }),
+        ClientMessage::Key { keys } => json!({ "kind": "key", "keys": keys }),
+        ClientMessage::Text { text } => json!({ "kind": "text", "chars": text.chars().count() }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_text_is_described_by_its_length_only() {
+        let described = describe(&ClientMessage::Text {
+            text: "hunter2 é".into(),
+        });
+        assert_eq!(described, serde_json::json!({ "kind": "text", "chars": 9 }));
+        assert!(!described.to_string().contains("hunter2"));
+    }
+
+    #[test]
+    fn pointer_input_keeps_kind_and_place() {
+        let described = describe(&ClientMessage::Click {
+            x: 10,
+            y: 20,
+            button: Button::Right,
+            count: 1,
+        });
+        assert_eq!(
+            described,
+            serde_json::json!({ "kind": "click", "x": 10, "y": 20, "button": "right", "count": 1 })
+        );
+        let key = describe(&ClientMessage::Key {
+            keys: "ctrl+c".into(),
+        });
+        assert_eq!(key["keys"], "ctrl+c");
+    }
+}

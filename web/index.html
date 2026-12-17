@@ -18,12 +18,31 @@
     <textarea id="keys" autocapitalize="off" autocomplete="off" spellcheck="false" aria-label="Teclado"></textarea>
     <div id="status" role="status">conectando…</div>
     <div id="toast" role="alert" hidden></div>
+    <div id="view-only" hidden>só visualização</div>
+    <!-- Shown instead of the screen until this phone has a session. -->
+    <section id="auth" hidden>
+      <h1>remote-coding</h1>
+      <p id="auth-note" hidden></p>
+      <p id="auth-message"></p>
+      <form id="login" hidden>
+        <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="6"
+          placeholder="000000" aria-label="Código do app autenticador" required />
+        <button type="submit">Entrar</button>
+      </form>
+    </section>
     <nav id="toolbar">
+      <button id="logout" type="button" title="Sair" aria-label="Sair">⏻</button>
       <button id="kbd" type="button" title="Teclado">⌨</button>
       <button id="dbl" type="button" title="Próximo toque é clique duplo">2×</button>
       <button id="esc" type="button" title="Esc">Esc</button>
       <button id="super" type="button" title="Tecla Super">❖</button>
-      <button id="fit" type="button" title="Tela inteira">⤢</button>
+      <button id="fit" type="button" title="Tela inteira" aria-label="Tela inteira">
+        <!-- Drawn, not a font glyph: the arrows character is tiny in
+             Android's fonts. Four arrows pointing out to the corners. -->
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M14 10l6-6M15 4h5v5M10 10L4 4M9 4H4v5M10 14l-6 6M4 15v5h5M14 14l6 6M20 15v5h-5" />
+        </svg>
+      </button>
       <button id="full" type="button" title="Esconder o navegador">⛶</button>
     </nav>
     <script type="module" src="/src/main.ts"></script>

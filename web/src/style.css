@@ -85,6 +85,90 @@ body.typing #toolbar {
   font-size: 18px;
 }
 
+#toolbar button svg {
+  display: block;
+  margin: auto;
+}
+
 #toolbar button.on {
   background: #2a6;
+}
+
+#view-only {
+  position: fixed;
+  top: calc(4px + env(safe-area-inset-top, 0));
+  left: 8px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #a60;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+#auth {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  background: #000;
+  text-align: center;
+}
+
+#auth[hidden],
+#login[hidden],
+#auth-note[hidden] {
+  display: none;
+}
+
+#auth h1 {
+  margin: 0;
+  font-size: 20px;
+  color: #2a6;
+}
+
+#auth p {
+  margin: 0;
+  max-width: 28em;
+  line-height: 1.4;
+}
+
+#auth-note {
+  color: #fc6;
+}
+
+#login {
+  display: flex;
+  gap: 8px;
+}
+
+#code {
+  width: 7.5em;
+  padding: 10px;
+  border: 1px solid #444;
+  border-radius: 8px;
+  background: #111;
+  color: #eee;
+  font-size: 22px;
+  letter-spacing: 0.15em;
+  text-align: center;
+}
+
+#login button {
+  padding: 0 16px;
+  border: 0;
+  border-radius: 8px;
+  background: #2a6;
+  color: #fff;
+  font-size: 16px;
+}
+
+/* Nothing of the screen view while signed out. */
+body.signed-out #toolbar,
+body.signed-out #status,
+body.signed-out #view-only {
+  display: none;
 }

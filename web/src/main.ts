@@ -3,6 +3,7 @@
 // connection. Logic worth testing lives in those modules, not here.
 
 import "./style.css";
+import { AuthApi, endMessage, pairCodeFrom, stepMessage } from "./auth";
 import { Connection, type Status } from "./connection";
 import { type Gesture, Gestures } from "./gestures";
 import { newBuildServed, reloadAllowed } from "./update";
@@ -43,6 +44,12 @@ const keys = element("keys", HTMLTextAreaElement);
 const status = element("status", HTMLDivElement);
 const toast = element("toast", HTMLDivElement);
 const doubleButton = element("dbl", HTMLButtonElement);
+const authPanel = element("auth", HTMLElement);
+const authMessage = element("auth-message", HTMLParagraphElement);
+const authNote = element("auth-note", HTMLParagraphElement);
+const loginForm = element("login", HTMLFormElement);
+const codeInput = element("code", HTMLInputElement);
+const viewOnly = element("view-only", HTMLDivElement);
 const context = canvas.getContext("2d");
 if (context === null) {
   throw new Error("no 2D canvas");
@@ -79,7 +86,14 @@ function draw(): void {
   context.drawImage(frame, rect.x, rect.y, rect.width, rect.height);
 }
 
+/** Whether the PC lets this phone control it (the daemon says on connect). */
+let controlAllowed = true;
+
 function send(message: ClientMessage): void {
+  if (!controlAllowed) {
+    showError("Controle desligado no PC: só visualização.");
+    return;
+  }
   connection.send(message);
 }
 
@@ -147,6 +161,10 @@ function setStatus(value: Status): void {
       }
     });
   }
+  if (value === "closed" && streaming) {
+    // A drop, or the PC refusing the stream (session gone): find out which.
+    void refresh();
+  }
   status.className = value;
   status.textContent = value === "open" ? "" : value === "connecting" ? "conectando…" : "desconectado";
   if (value === "open") {
@@ -161,6 +179,16 @@ const connection = new Connection(`${location.protocol === "https:" ? "wss" : "w
   message(message) {
     if (message.type === "error") {
       showError(message.message);
+      return;
+    }
+    if (message.type === "control") {
+      controlAllowed = message.allowed;
+      viewOnly.hidden = message.allowed;
+      return;
+    }
+    if (message.type === "ended") {
+      stopStreaming();
+      void refresh(endMessage(message.reason));
       return;
     }
     const screenChanged =
@@ -396,7 +424,98 @@ keys.addEventListener("blur", () => setKeyboard(0));
 
 window.addEventListener("resize", resize);
 resize();
-connection.connect();
+// Signing in. The stream runs only with a session; otherwise a panel says
+// what to do (pair on the PC, set up TOTP, type a code).
+const api = new AuthApi();
+/** Whether the connection is meant to run (it reconnects on its own). */
+let streaming = false;
+
+function startStreaming(): void {
+  if (streaming) return;
+  streaming = true;
+  connection.connect();
+}
+
+function stopStreaming(): void {
+  streaming = false;
+  connection.stop();
+  frame?.close();
+  frame = null;
+  draw();
+}
+
+function showPanel(message: string, note: string | null, form: boolean): void {
+  document.body.classList.add("signed-out");
+  authPanel.hidden = false;
+  authMessage.textContent = message;
+  authNote.textContent = note ?? "";
+  authNote.hidden = note === null;
+  loginForm.hidden = !form;
+  keys.blur();
+  if (form) codeInput.focus();
+}
+
+function hidePanel(): void {
+  document.body.classList.remove("signed-out");
+  authPanel.hidden = true;
+}
+
+/** Asks the PC where this phone stands and acts on it; `note` (why we got
+ * here, such as a revocation) is shown above the next step. */
+async function refresh(note: string | null = null): Promise<void> {
+  const current = await api.status();
+  if (current === null) {
+    // The PC is not reachable: the connection keeps retrying, or this page
+    // tries again when it is opened next.
+    if (!streaming) showPanel("Sem conexão com o PC.", note, false);
+    return;
+  }
+  const step = stepMessage(current.state);
+  if (step === null) {
+    hidePanel();
+    startStreaming();
+    return;
+  }
+  stopStreaming();
+  const locked =
+    current.locked_seconds === null
+      ? null
+      : `Muitas tentativas erradas. Tente de novo em ${String(current.locked_seconds)} s.`;
+  showPanel(step, locked ?? note, current.state === "sign_in");
+}
+
+loginForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const code = codeInput.value;
+  codeInput.value = "";
+  void api.login(code).then((outcome) => {
+    if (outcome.ok) {
+      void refresh();
+    } else {
+      showPanel(stepMessage("sign_in") ?? "", outcome.message, true);
+    }
+  });
+});
+
+element("logout", HTMLButtonElement).addEventListener("click", () => {
+  stopStreaming();
+  void api.logout().then(() => refresh(endMessage("logged_out")));
+});
+
+async function start(): Promise<void> {
+  const pairCode = pairCodeFrom(location.hash);
+  let note: string | null = null;
+  if (pairCode !== null) {
+    // Out of the address bar and history: the code is single-use anyway,
+    // but nothing should keep it around.
+    history.replaceState(null, "", location.pathname);
+    const outcome = await api.pair(pairCode);
+    note = outcome.ok ? "Aparelho pareado." : outcome.message;
+  }
+  await refresh(note);
+}
+
+void start();
 
 if ("serviceWorker" in navigator) {
   void navigator.serviceWorker.register("/sw.js");

@@ -3,15 +3,17 @@
 
 use std::time::Duration;
 
-/// Wait between captures while the screen changes: 10 frames per second.
-pub(crate) const FAST: Duration = Duration::from_millis(100);
+/// Wait between captures while the screen changes: about 30 frames per
+/// second, smooth enough for scrolling and typing. A slower PC or a bigger
+/// screen gets fewer, by the rule in [`Pacer::next_wait`].
+pub(crate) const FAST: Duration = Duration::from_millis(33);
 
 /// Wait between captures of a still screen: 2 per second, enough to notice
 /// a change quickly without burning CPU on an idle desktop.
 pub(crate) const SLOW: Duration = Duration::from_millis(500);
 
 /// Unchanged captures in a row before slowing down (one second at `FAST`).
-const IDLE_AFTER: u32 = 10;
+const IDLE_AFTER: u32 = 30;
 
 /// Paces the capture loop of one connection.
 #[derive(Debug, Default)]
@@ -54,10 +56,8 @@ mod tests {
     #[test]
     fn keeps_the_period_including_the_work() {
         let mut pacer = Pacer::default();
-        assert_eq!(
-            pacer.next_wait(true, Duration::from_millis(30)),
-            Duration::from_millis(70)
-        );
+        let work = FAST / 3;
+        assert_eq!(pacer.next_wait(true, work), FAST.saturating_sub(work));
     }
 
     #[test]

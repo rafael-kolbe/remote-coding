@@ -4,7 +4,8 @@
 # - Claude Code sessions on the host (the ones from the phone through Remote
 #   Control included) have the desktop MCP tools: they start
 #   `remote-coding mcp` inside it with `docker exec`;
-# - the screen daemon serves the phone's PWA on http://localhost:8084.
+# - the screen daemon serves the phone's PWA on http://localhost:8084, to
+#   paired phones signed in with a TOTP code.
 # Stopped, neither exists: sessions simply have no desktop tools, and Remote
 # Control itself keeps working without them.
 #
@@ -23,9 +24,9 @@ services:
     # owner, and files the tools touch keep the right owner.
     user: "${HOST_UID:?run through make up}:${HOST_GID:?run through make up}"
     # The screen daemon for the phone. Published on the host's loopback
-    # only: no authentication until phase 3, so nothing beyond this PC may
-    # reach it. (Inside the container it must listen on 0.0.0.0 for Docker to
-    # forward to it.)
+    # only: phones reach it through adb (development) or, from phase 4, the
+    # Cloudflare tunnel. (Inside the container it must listen on 0.0.0.0 for
+    # Docker to forward to it.)
     ports:
       - "127.0.0.1:8084:8084"
     # Docker's default AppArmor profile denies every D-Bus message, and the
@@ -40,6 +41,8 @@ services:
       DBUS_SESSION_BUS_ADDRESS: unix:path=/run/host/bus
       REMOTE_CODING_LAUNCHER: host-session
       REMOTE_CODING_LISTEN: 0.0.0.0:8084
+      # Secrets, device and session hashes, the audit log (see the volume).
+      REMOTE_CODING_DATA: /data
       HOME: /tmp
       # Where `open_app` finds the host's applications, in the host's order
       # of precedence ($XDG_DATA_HOME, then $XDG_DATA_DIRS).
@@ -61,3 +64,7 @@ services:
       - ${HOME}/.local/share/flatpak:/host/flatpak-user:ro
       - /var/lib/snapd/desktop:/host/snapd-desktop:ro
       - ${HOME}/.local/share/applications:/host/home-data/applications:ro
+      # The data directory, on the host so pairings, sessions and the audit
+      # log outlive the container. `make up` creates it with mode 700; the
+      # daemon refuses to start if others can read it.
+      - ${HOME}/.local/share/remote-coding:/data

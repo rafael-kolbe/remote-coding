@@ -33,9 +33,9 @@ pub enum Error {
         source: std::io::Error,
     },
 
-    /// Encoding a frame as an image file failed.
+    /// Encoding a frame as an image file failed: what the encoder said.
     #[error("cannot encode the image: {0}")]
-    Encode(#[from] image::ImageError),
+    Encode(String),
 }
 
 impl Error {

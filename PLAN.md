@@ -207,10 +207,19 @@ Cada fase termina com tudo testado, documentado e `make check` verde.
   tela inteira ↔ 100%. Clique duplo no PC: botão "2×" da barra (o próximo
   toque vira clique duplo). Barra: teclado, 2×, Esc, Super, tela inteira.
 
-### Fase 3 — Autenticação e segurança
+### Fase 3 — Autenticação e segurança ✅ (falta o teu TOTP e o pareamento no celular)
 - Pareamento por QR, TOTP, tokens de dispositivo, revogação com desconexão,
   limite de tentativas, sessões com expiração, ver ≠ controlar, auditoria,
   kill switch.
+- Testado: regras em testes unitários (relógio movido à mão), API e stream
+  ponta a ponta com o desktop falso, e o fluxo inteiro num Chrome headless
+  contra um daemon descartável (pareia, erra e acerta o código, vê a tela,
+  `control off`, `revoke` derruba na hora).
+- **Primeira vez:** `make totp-setup` → ler o QR no Aegis/Google
+  Authenticator → `make totp-confirm CODE=…` → `make pair NAME=…` → ler o QR
+  com a câmera do celular → digitar o código do app.
+- Kill switch: `make down` (decidido: sem atalho global); no celular, o botão
+  ⏻ encerra a própria sessão.
 
 ### Fase 4 — Acesso externo e sempre ligado
 - JWT do Access, rota no túnel, server block no nginx,
@@ -244,6 +253,18 @@ iguais: nada das fases 1–4 se perde.
 | Daemon recusa `Host` e `Origin` que não sejam dele | Sem autenticação até a fase 3, qualquer página aberta no navegador do PC poderia abrir o WebSocket (CSWSH), ou um domínio apontando para 127.0.0.1 (DNS rebinding). Mais CSP e `X-Frame-Options: DENY`, contra a página ser emoldurada e ter os toques desviados. |
 | Frame do tamanho que o zoom mostra, da tela inteira | O celular pede o tamanho em pixels do aparelho; com zoom, frames maiores (até o tamanho real da tela). Sem recorte por enquanto: mais simples, e a tela de 1080p cabe. Recorte fica para a fase 5 se a banda pelo túnel pedir. |
 | Teclado do celular pela diferença do texto de um campo escondido | Teclados de celular (GBoard) mandam texto composto e autocorreção, não teclas; comparar o antes e o depois do campo vira BackSpaces + texto, e funciona com qualquer teclado. |
+| Sessão de 24 h, sem limite de inatividade | Decidido com o usuário: um código TOTP por dia de uso. |
+| Kill switch é o `make down`, sem atalho global | Decidido com o usuário: o container já é o interruptor; no celular, o botão de sair encerra a sessão. |
+| Controle direto começa ligado | Decidido com o usuário; `make control-off` deixa só a visualização, sem derrubar a conexão. |
+| Tokens em cookies `HttpOnly` + `Secure` + `SameSite=Strict` | O JavaScript da página nunca vê os segredos (um XSS não os rouba); o navegador só os manda da própria PWA. O do aparelho vai só para `/api`. |
+| Só hashes SHA-256 dos tokens no disco, sem sal | Tokens são 256 bits aleatórios: não há o que adivinhar, então hash lento não acrescenta nada. Quem ler `state.json` não entra. |
+| Código de pareamento no fragmento da URL (`#pair=…`) | O navegador nunca manda o fragmento ao servidor: não aparece em log de nginx, Cloudflare ou histórico do servidor; a PWA apaga da barra ao ler. |
+| TOTP em dois passos (`totp-setup` + `totp-confirm`) | Um segredo que o app não recebeu trancaria o usuário para fora; o antigo vale até o novo ser confirmado. Cada código vale uma vez (o último passo usado é salvo). |
+| Bloqueio global de 5 min após 5 erros | Um usuário só: bloquear tudo é simples e para tentativa por força bruta de qualquer aparelho. Conta erros de pareamento e de login. |
+| Sessões salvas em disco | Um deploy reinicia o daemon; sem isso, cada deploy pediria um TOTP novo. Revogar e sair apagam a sessão. |
+| Comandos do PC falam com o daemon por socket unix na pasta de dados | Revogar precisa derrubar as conexões abertas, que só o daemon tem; a pasta `700` faz do socket algo só do usuário, nunca pela rede. |
+| Auditoria nunca grava texto digitado, só o tamanho | Senhas do PC passam por ali (teclado do celular e ferramenta `type`); URLs do `open_url` perdem query e fragmento, onde viajam tokens. |
+| JPEG pelo `jpeg-encoder` com SIMD, 4:2:0, até ~30 fps | O encoder do `image` levava 24 ms por quadro 1080p, quase todo o tempo de um quadro; o novo leva 8,5 ms. 4:2:0 mantém o brilho (o texto) inteiro e deixa o arquivo menor. |
 | Container sem AppArmor (`apparmor=unconfined`) | O perfil padrão do Docker nega toda mensagem D-Bus, e o `systemd-run` precisa dela. Confinar não protege nada: o container já tem o X e o barramento da sessão de propósito. Aprovado pelo usuário. |
 | Tela por WebSocket, não WebRTC | O túnel não passa UDP; funciona igual dentro e fora de casa. |
 | Access + JWT validado + pareamento + TOTP | Defesa em camadas: ver e controlar o desktop é tão sensível quanto o Claude. |
@@ -257,6 +278,4 @@ iguais: nada das fases 1–4 se perde.
 
 ## Em aberto
 
-- Duração da sessão da PWA e timeout por inatividade.
 - Subdomínio final.
-- Atalho global do kill switch no PC.

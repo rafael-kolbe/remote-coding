@@ -17,7 +17,10 @@ everything; the phone is only a remote control.
 Phase 0 (foundation) and phase 1 (desktop MCP server: `remote-coding mcp`,
 run inside the project's container) done. Phase 2 (live screen on the phone,
 localhost: `remote-coding serve` + the PWA) done, tested on the phone through
-`adb reverse` over wireless adb. Next: phase 3 (authentication).
+`adb reverse` over wireless adb. Phase 3 (authentication: pairing, TOTP,
+sessions, revocation, view-only, audit) built and tested end to end in headless
+Chrome; the user's own TOTP setup and pairing on the phone still to do. Next:
+phase 4 (access from outside: Cloudflare Access, tunnel, systemd).
 
 The hooks in `.claude/settings.json` run only when Claude Code is started in
 this directory (`cd remote-coding && claude`), not from `my-server/`.
@@ -51,7 +54,14 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | PWA: reload into a new build after a deploy | `web/src/update.ts` |
 | PWA: DOM wiring (no logic worth testing) | `web/src/main.ts`, `web/index.html`, `web/src/style.css` |
 | PWA: install and offline shell | `web/public/manifest.webmanifest`, `web/public/sw.js` |
-| Auth (pairing, TOTP, device tokens, Access JWT, sessions, audit) *(phase 3)* | `crates/remote-coding/src/auth/` |
+| Auth: devices, sessions, pairing codes, lockout, live connections, control switch | `crates/remote-coding/src/auth/mod.rs` (rules tested in `auth/tests.rs`) |
+| Tokens (random, kept only as SHA-256), TOTP (RFC 6238) | `crates/remote-coding/src/auth/token.rs`, `auth/totp.rs` |
+| The private data directory (`700`/`600`, atomic writes) and the audit log | `crates/remote-coding/src/auth/store.rs`, `auth/audit.rs` |
+| Sign-in HTTP API and its cookies | `crates/remote-coding/src/serve/api.rs` |
+| PC-only admin socket between the CLI and the running daemon | `crates/remote-coding/src/admin.rs` |
+| Admin commands' output (QR codes, device list, TOTP setup) | `crates/remote-coding/src/commands.rs` |
+| PWA: sign-in API calls and messages | `web/src/auth.ts` |
+| Access JWT *(phase 4)* | `crates/remote-coding/src/auth/` |
 | Cloudflare Access setup guide *(phase 4)* | `docs/cloudflare-access.md` |
 | Comments whose code changed without them | `scripts/stale-comments.py` |
 | Comment review before Claude's commits (PreToolUse hook) | `scripts/claude-commit-comments.py` |
@@ -68,6 +78,11 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | `make setup` | Once per clone: enables the git hooks in `.githooks/` |
 | `make up` / `make down` | Build and start / stop the container: Claude Code sessions have the desktop tools only while it runs. Run from a terminal in the desktop session (it reads `DISPLAY`, `XAUTHORITY`) |
 | `make mcp-register` | Once per machine: registers the MCP server (user scope) as `docker exec` into the container |
+| `make totp-setup` / `make totp-confirm CODE=…` | Once: the TOTP secret for the authenticator app (QR), then activate it with a code from the app (`make totp-replace` for a new one) |
+| `make pair [NAME=…]` | QR code that pairs one phone, valid for 2 minutes |
+| `make devices` / `make revoke ID=…` | Paired phones / unpair one, dropping its connections at once |
+| `make control-off` / `make control-on` | Viewing only from the phone / control allowed again (starts on) |
+| `make audit [LINES=…]` | Last entries of the audit log |
 | `make test-x11` | Read-only tests against the real X desktop (screen, windows, keymap; no input) |
 | `make check` | Everything that must pass before a change is done: fmt, clippy (warnings are errors), tests (which regenerate the protocol's TS types), unused deps, docs, the PWA's type check, tests (vitest) and build, script tests, no skipped tests; then lists comments to review |
 | `make web` | Builds the PWA into `web/dist`, for `remote-coding serve` run outside the container |

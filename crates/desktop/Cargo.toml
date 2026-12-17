@@ -15,7 +15,8 @@ fake = []
 x11-tests = []
 
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 thiserror = "2.0"
 url = "2.5"
 x11rb = { version = "0.14", features = ["image", "randr", "xtest"] }

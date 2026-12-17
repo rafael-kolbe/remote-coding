@@ -13,6 +13,8 @@
 //! Permissions are Claude Code's: what only looks (screenshot,
 //! `list_windows`) can be allowed outright, and what acts asks for approval,
 //! which reaches the phone through Remote Control.
+//!
+//! Every tool call goes to the audit log (see [`audit_event`]).
 
 mod params;
 #[cfg(test)]
@@ -29,11 +31,18 @@ use desktop::{
     ScreenSource, Size, WindowId, WindowManager, apps, input,
 };
 use rmcp::{
-    ServerHandler, ServiceExt as _,
-    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
+    ErrorData, RoleServer, ServerHandler, ServiceExt as _,
+    handler::server::{router::tool::ToolRouter, tool::ToolCallContext, wrapper::Parameters},
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+        JsonObject, ServerCapabilities, ServerConfig,
+    },
+    service::RequestContext,
     tool, tool_handler, tool_router,
 };
+use serde_json::{Value, json};
+
+use crate::auth::Audit;
 
 use params::{
     ClickParams, DragParams, KeyParams, MoveParams, OpenAppParams, OpenPathParams, OpenUrlParams,
@@ -90,6 +99,8 @@ pub(crate) struct DesktopServer {
     /// request sees the same screenshot.
     view: Arc<Mutex<Option<ScaledView>>>,
     tool_router: ToolRouter<Self>,
+    /// Where tool calls are recorded; `None` in tests.
+    audit: Option<Audit>,
 }
 
 /// Starts the server on stdin/stdout, against the X desktop in `$DISPLAY`,
@@ -108,6 +119,15 @@ pub(crate) fn run(launcher: desktop::SystemLauncher) -> Result<(), Box<dyn std::
         launcher: Arc::new(launcher),
         app_dirs: apps::system_dirs(),
     };
+    // The tools work without the log (a data directory the MCP server
+    // cannot open must not take Claude's hands away), but say so.
+    let audit = match crate::commands::data_dir() {
+        Ok(dir) => Some(Audit::new(dir)),
+        Err(error) => {
+            eprintln!("remote-coding: tool calls will not be audited: {error}");
+            None
+        }
+    };
     // One thread for the protocol is plenty; desktop calls run on tokio's
     // blocking pool so a slow capture never stalls it.
     tokio::runtime::Builder::new_current_thread()
@@ -115,6 +135,7 @@ pub(crate) fn run(launcher: desktop::SystemLauncher) -> Result<(), Box<dyn std::
         .build()?
         .block_on(async {
             DesktopServer::new(backends)
+                .with_audit(audit)
                 .serve(rmcp::transport::stdio())
                 .await?
                 .waiting()
@@ -160,7 +181,14 @@ impl DesktopServer {
             backends,
             view: Arc::default(),
             tool_router: Self::tool_router(),
+            audit: None,
         }
+    }
+
+    /// The server, recording tool calls in `audit`.
+    pub(crate) fn with_audit(mut self, audit: Option<Audit>) -> Self {
+        self.audit = audit;
+        self
     }
 
     fn latest_view(&self) -> Option<ScaledView> {
@@ -528,11 +556,48 @@ impl DesktopServer {
     }
 }
 
+/// What the audit log keeps of a tool call: the tool and its arguments,
+/// except what could hold a secret. Typed text gives only its length (the
+/// PC's passwords go through `type`); a URL loses its query and fragment,
+/// where tokens travel.
+pub(crate) fn audit_event(tool: &str, arguments: Option<&JsonObject>) -> Value {
+    let mut kept = arguments.cloned().unwrap_or_default();
+    if tool == "type"
+        && let Some(Value::String(text)) = kept.remove("text")
+    {
+        kept.insert("chars".into(), json!(text.chars().count()));
+    }
+    if tool == "open_url"
+        && let Some(Value::String(url)) = kept.get_mut("url")
+    {
+        let end = url.find(['?', '#']).unwrap_or(url.len());
+        url.truncate(end);
+    }
+    json!({ "tool": tool, "arguments": kept })
+}
+
 #[tool_handler(router = self.tool_router)]
 // The macro writes `async` trait methods that only return a ready value; the
 // code is generated and not ours to change.
 #[allow(clippy::unused_async_trait_impl)]
 impl ServerHandler for DesktopServer {
+    /// What `tool_handler` would generate, plus the audit record.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        if let Some(audit) = &self.audit {
+            audit.record(
+                "mcp",
+                audit_event(&request.name, request.arguments.as_ref()),
+            );
+        }
+        self.tool_router
+            .call(ToolCallContext::new(self, request, context))
+            .await
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(

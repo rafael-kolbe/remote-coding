@@ -1,11 +1,15 @@
 //! `remote-coding`: one binary, one subcommand per role.
 //!
-//! The roles (see `PLAN.md`, "Componentes") arrive phase by phase: `mcp`
-//! (desktop tools for Claude Code) in phase 1, `serve` (the live screen for
-//! the phone) in phase 2, and the PC-only administration commands (`pair`,
-//! `totp-setup`, `devices`, `stop`) in phase 3. Administration stays a
-//! subcommand on purpose: it must never be reachable over the network.
+//! The roles (see `PLAN.md`, "Componentes"): `mcp` (desktop tools for
+//! Claude Code), `serve` (the live screen for the phone), and the PC-only
+//! administration commands (`pair`, `devices`, `control`, `totp-setup`,
+//! `totp-confirm`). Administration stays a subcommand on purpose: it must
+//! never be reachable over the network. It reaches the running daemon
+//! through a unix socket in the private data directory (see `admin.rs`).
 
+mod admin;
+mod auth;
+mod commands;
 mod mcp;
 mod serve;
 
@@ -35,8 +39,8 @@ enum Command {
         #[arg(long, value_enum, env = "REMOTE_CODING_LAUNCHER", default_value_t)]
         launcher: Launcher,
     },
-    /// The screen daemon: serves the PWA and streams the screen to it, with
-    /// direct control. No authentication yet: keep it on loopback.
+    /// The screen daemon: serves the PWA and streams the screen to a
+    /// signed-in phone, with direct control.
     Serve {
         /// Address to listen on. In the container it is 0.0.0.0, and Docker
         /// publishes the port on the host's loopback only.
@@ -49,7 +53,62 @@ enum Command {
         /// localhost (the public name, from phase 4). Repeatable.
         #[arg(long = "allow-host")]
         allow_hosts: Vec<String>,
+        /// The address the phone opens the PWA at, for the pairing QR code.
+        #[arg(
+            long,
+            env = "REMOTE_CODING_PUBLIC_URL",
+            default_value = "http://localhost:8084"
+        )]
+        public_url: String,
     },
+    /// Shows a QR code that pairs one phone (valid for two minutes).
+    Pair {
+        /// The name to list the phone under.
+        #[arg(long, default_value = "phone")]
+        name: String,
+    },
+    /// Lists the paired devices; `devices revoke <id>` unpairs one.
+    Devices {
+        #[command(subcommand)]
+        action: Option<DevicesAction>,
+    },
+    /// Shows, or switches on or off, direct control from the phone
+    /// (viewing goes on either way).
+    Control {
+        /// The new setting; leave out to only show it.
+        #[arg(value_enum)]
+        state: Option<Switch>,
+    },
+    /// Makes the TOTP secret for the authenticator app (a QR code).
+    TotpSetup {
+        /// Make a new secret even though one is set up.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Activates the secret from `totp-setup` with a code from the app.
+    TotpConfirm {
+        /// The 6-digit code the app shows.
+        code: String,
+    },
+}
+
+/// `devices` subcommands.
+#[derive(Debug, Subcommand)]
+enum DevicesAction {
+    /// Unpairs a device: its sessions and open connections end now.
+    Revoke {
+        /// The id `devices` lists.
+        id: String,
+    },
+}
+
+/// `control` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Switch {
+    /// Taps and typing reach the PC.
+    On,
+    /// Viewing only.
+    Off,
 }
 
 /// `--launcher` values, mapped onto [`desktop::SystemLauncher`].
@@ -78,7 +137,21 @@ fn main() -> ExitCode {
             listen,
             web_dir,
             allow_hosts,
-        } => serve::start(listen, web_dir, &allow_hosts),
+            public_url,
+        } => serve::start(serve::Options {
+            listen,
+            web_dir,
+            allow_hosts,
+            public_url,
+        }),
+        Command::Pair { name } => commands::pair(&name),
+        Command::Devices { action: None } => commands::devices(),
+        Command::Devices {
+            action: Some(DevicesAction::Revoke { id }),
+        } => commands::revoke(&id),
+        Command::Control { state } => commands::control(state.map(|state| state == Switch::On)),
+        Command::TotpSetup { replace } => commands::totp_setup(replace),
+        Command::TotpConfirm { code } => commands::totp_confirm(&code),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

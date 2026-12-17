@@ -1,7 +1,8 @@
 //! The daemon end to end: a real server on a loopback port, the fake
-//! desktop behind it, and a WebSocket client playing the phone.
+//! desktop behind it, a private data directory with a TOTP secret, and a
+//! WebSocket client playing the signed-in phone.
 
-use std::{sync::Arc, time::Duration};
+use std::{fmt::Write as _, fs, os::unix::fs::PermissionsExt as _, sync::Arc, time::Duration};
 
 use desktop::{
     MouseButton, Point, Rect, Size,
@@ -9,7 +10,7 @@ use desktop::{
     input::Press,
 };
 use futures_util::{SinkExt as _, StreamExt as _};
-use protocol::ServerMessage;
+use protocol::{EndReason, ServerMessage};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -21,6 +22,7 @@ use tokio_tungstenite::{
 };
 
 use super::{AllowedHosts, Desktop, router};
+use crate::auth::{self, Auth, DataDir, TOTP_FILE, TotpFile, TotpSecret};
 
 type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -28,38 +30,108 @@ type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 struct Daemon {
     port: u16,
     desktop: Arc<FakeDesktop>,
+    auth: Arc<Auth>,
     /// The PWA directory served; deleted with the daemon.
     web: tempfile::TempDir,
+    /// The data directory; deleted with the daemon.
+    data: tempfile::TempDir,
+    secret: TotpSecret,
+    /// A signed-in session's cookie value, once [`Daemon::sign_in`] ran.
+    session: Option<String>,
 }
 
 impl Daemon {
+    /// A daemon with a phone signed in: what most tests need.
     async fn start(width: u32, height: u32) -> Self {
+        let mut daemon = Self::bare(width, height, true).await;
+        daemon.sign_in();
+        daemon
+    }
+
+    /// A daemon with no paired device, and a TOTP secret only if `totp`.
+    async fn bare(width: u32, height: u32, totp: bool) -> Self {
         let desktop = Arc::new(FakeDesktop::new(Rect::new(
             Point::new(0, 0),
             Size::new(width, height).unwrap(),
         )));
         let web = tempfile::tempdir().unwrap();
-        std::fs::write(
+        fs::write(
             web.path().join("index.html"),
             "<!doctype html><title>pwa</title>",
         )
         .unwrap();
+        let data = tempfile::tempdir().unwrap();
+        fs::set_permissions(data.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = DataDir::open(data.path()).unwrap();
+        let secret = TotpSecret::generate().unwrap();
+        if totp {
+            dir.write_json(
+                TOTP_FILE,
+                &TotpFile {
+                    secret: secret.to_base32(),
+                    confirmed: true,
+                },
+            )
+            .unwrap();
+        }
+        let auth = Arc::new(Auth::open(dir, true).unwrap());
         let app = router(
             Desktop {
                 screen: desktop.clone(),
                 input: desktop.clone(),
             },
+            Arc::clone(&auth),
             web.path().to_owned(),
             AllowedHosts::loopback_and(&[]),
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self { port, desktop, web }
+        Self {
+            port,
+            desktop,
+            auth,
+            web,
+            data,
+            secret,
+            session: None,
+        }
     }
 
-    /// A WebSocket handshake with the given `Origin` (none if `None`).
-    async fn connect_from(&self, origin: Option<&str>) -> Result<Client, String> {
+    /// The TOTP code for now.
+    fn code(&self) -> String {
+        format!(
+            "{:06}",
+            self.secret.code(auth::now() / auth::TOTP_STEP_SECONDS)
+        )
+    }
+
+    /// Pairs a phone and signs it in, straight through [`Auth`].
+    fn sign_in(&mut self) {
+        let now = auth::now();
+        let (code, _) = self.auth.start_pairing("test", now).unwrap();
+        let (device, _) = self.auth.pair(code.as_str(), now).unwrap();
+        let (session, _) = self
+            .auth
+            .login(Some(device.as_str()), &self.code(), now)
+            .unwrap();
+        self.session = Some(session.as_str().to_owned());
+    }
+
+    fn origin(&self) -> String {
+        format!("http://localhost:{}", self.port)
+    }
+
+    fn host(&self) -> String {
+        format!("localhost:{}", self.port)
+    }
+
+    /// A WebSocket handshake with the given `Origin` and session cookie.
+    async fn handshake(
+        &self,
+        origin: Option<&str>,
+        session: Option<&str>,
+    ) -> Result<Client, String> {
         let mut request = format!("ws://localhost:{}/ws", self.port)
             .into_client_request()
             .unwrap();
@@ -68,27 +140,91 @@ impl Daemon {
                 .headers_mut()
                 .insert("Origin", HeaderValue::from_str(origin).unwrap());
         }
+        if let Some(session) = session {
+            request.headers_mut().insert(
+                "Cookie",
+                HeaderValue::from_str(&format!("rc_session={session}")).unwrap(),
+            );
+        }
         connect_async(request)
             .await
             .map(|(client, _)| client)
             .map_err(|error| error.to_string())
     }
 
+    /// A handshake with the signed-in session and the given `Origin`.
+    async fn connect_from(&self, origin: Option<&str>) -> Result<Client, String> {
+        self.handshake(origin, self.session.as_deref()).await
+    }
+
     async fn connect(&self) -> Client {
-        let origin = format!("http://localhost:{}", self.port);
-        self.connect_from(Some(&origin)).await.unwrap()
+        self.connect_from(Some(&self.origin())).await.unwrap()
     }
 
     /// A raw HTTP/1.1 GET with the given `Host`, returning the response head
     /// and body as text.
     async fn get(&self, path: &str, host: &str) -> String {
+        self.http("GET", path, host, &[], "").await
+    }
+
+    /// A raw HTTP/1.1 request, returning the response head and body as text.
+    async fn http(
+        &self,
+        method: &str,
+        path: &str,
+        host: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> String {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
-        let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        let mut request =
+            format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+        for (name, value) in headers {
+            write!(request, "{name}: {value}\r\n").unwrap();
+        }
+        if !body.is_empty() {
+            write!(
+                request,
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                body.len()
+            )
+            .unwrap();
+        }
+        request.push_str("\r\n");
+        request.push_str(body);
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).await.unwrap();
         response
     }
+
+    /// A same-origin API call, as the PWA makes it, with these cookies.
+    async fn api(&self, method: &str, path: &str, cookies: &str, body: &str) -> String {
+        let origin = self.origin();
+        let mut headers = vec![("Origin", origin.as_str())];
+        if !cookies.is_empty() {
+            headers.push(("Cookie", cookies));
+        }
+        self.http(method, path, &self.host(), &headers, body).await
+    }
+}
+
+/// The value a response sets for cookie `name`.
+fn set_cookie(response: &str, name: &str) -> Option<String> {
+    response.lines().find_map(|line| {
+        let value = line
+            .strip_prefix("set-cookie: ")
+            .or_else(|| line.strip_prefix("Set-Cookie: "))?;
+        let (pair, _) = value.split_once(';')?;
+        let (key, value) = pair.split_once('=')?;
+        (key == name).then(|| value.to_owned())
+    })
+}
+
+/// The JSON body of a raw response.
+fn body(response: &str) -> Value {
+    let (_, body) = response.split_once("\r\n\r\n").unwrap();
+    serde_json::from_str(body).unwrap_or(Value::Null)
 }
 
 /// The next message, or `None` if nothing comes within `wait`.
@@ -100,13 +236,55 @@ async fn next_within(client: &mut Client, wait: Duration) -> Option<Message> {
     }
 }
 
-/// The next server JSON message, skipping frames.
+/// The next server JSON message, skipping frames and the control state
+/// (sent at connect; [`next_control`] waits for it).
 async fn next_json(client: &mut Client) -> ServerMessage {
     loop {
         match next_within(client, Duration::from_secs(5)).await {
-            Some(Message::Text(text)) => return serde_json::from_str(&text).unwrap(),
+            Some(Message::Text(text)) => match serde_json::from_str(&text).unwrap() {
+                ServerMessage::Control { .. } => {}
+                message => return message,
+            },
             Some(_) => {}
             None => panic!("no JSON message within 5 s"),
+        }
+    }
+}
+
+/// The next control state the server announces.
+async fn next_control(client: &mut Client) -> bool {
+    loop {
+        match next_within(client, Duration::from_secs(5)).await {
+            Some(Message::Text(text)) => {
+                if let ServerMessage::Control { allowed } = serde_json::from_str(&text).unwrap() {
+                    return allowed;
+                }
+            }
+            Some(_) => {}
+            None => panic!("no control message within 5 s"),
+        }
+    }
+}
+
+/// The reason the server gives when it ends the connection, which it must
+/// then close.
+async fn ending(client: &mut Client) -> EndReason {
+    let reason = loop {
+        match tokio::time::timeout(Duration::from_secs(5), client.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => {
+                if let ServerMessage::Ended { reason } = serde_json::from_str(&text).unwrap() {
+                    break reason;
+                }
+            }
+            Ok(Some(Ok(_))) => {}
+            other => panic!("closed without saying why: {other:?}"),
+        }
+    };
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), client.next()).await {
+            Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) => return reason,
+            Ok(Some(Ok(_))) => {}
+            Err(elapsed) => panic!("the server did not close after ending the session: {elapsed}"),
         }
     }
 }
@@ -161,8 +339,8 @@ async fn serves_the_pwa_with_protective_headers() {
 async fn pages_are_revalidated_and_hashed_build_files_kept() {
     let daemon = Daemon::start(800, 600).await;
     let assets = daemon.web.path().join("assets");
-    std::fs::create_dir(&assets).unwrap();
-    std::fs::write(assets.join("index-abc123.js"), "export {};").unwrap();
+    fs::create_dir(&assets).unwrap();
+    fs::write(assets.join("index-abc123.js"), "export {};").unwrap();
     let host = format!("localhost:{}", daemon.port);
 
     let page = daemon.get("/", &host).await.to_lowercase();
@@ -266,6 +444,7 @@ async fn sends_frames_only_when_the_screen_changes() {
     let daemon = Daemon::start(320, 240).await;
     let mut client = daemon.connect().await;
     next_frame(&mut client).await;
+    next_control(&mut client).await;
     // A still screen: nothing more, well past several capture periods.
     assert!(
         next_within(&mut client, Duration::from_millis(400))
@@ -330,4 +509,223 @@ async fn bad_input_is_answered_with_an_error_and_the_connection_stays() {
         daemon.desktop.events(),
         [InputEvent::Move(Point::new(5, 5))]
     );
+}
+
+#[tokio::test]
+async fn the_stream_needs_a_valid_session() {
+    let daemon = Daemon::start(320, 240).await;
+    let origin = daemon.origin();
+    for session in [None, Some("made-up-token")] {
+        let error = daemon.handshake(Some(&origin), session).await.unwrap_err();
+        assert!(error.contains("401"), "{session:?}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn a_phone_pairs_and_signs_in_over_the_api() {
+    let daemon = Daemon::bare(320, 240, true).await;
+    let state = |response: &str| body(response)["state"].clone();
+    assert_eq!(
+        state(&daemon.api("GET", "/api/session", "", "").await),
+        "unpaired"
+    );
+
+    let (code, _) = daemon.auth.start_pairing("pixel", auth::now()).unwrap();
+    let paired = daemon
+        .api(
+            "POST",
+            "/api/pair",
+            "",
+            &json!({ "code": code.as_str() }).to_string(),
+        )
+        .await;
+    assert!(paired.starts_with("HTTP/1.1 204"), "{paired}");
+    let cookie_line = paired
+        .lines()
+        .find(|line| line.to_lowercase().starts_with("set-cookie: rc_device="))
+        .unwrap();
+    for attribute in ["HttpOnly", "Secure", "SameSite=Strict", "Path=/api"] {
+        assert!(cookie_line.contains(attribute), "{cookie_line}");
+    }
+    let device = set_cookie(&paired, "rc_device").unwrap();
+    let device_cookie = format!("rc_device={device}");
+    assert_eq!(
+        state(&daemon.api("GET", "/api/session", &device_cookie, "").await),
+        "sign_in"
+    );
+
+    let wrong = daemon
+        .api("POST", "/api/login", &device_cookie, r#"{"code":"abcdef"}"#)
+        .await;
+    assert!(wrong.starts_with("HTTP/1.1 401"), "{wrong}");
+    assert_eq!(body(&wrong)["error"], "bad_code");
+
+    let login = daemon
+        .api(
+            "POST",
+            "/api/login",
+            &device_cookie,
+            &json!({ "code": daemon.code() }).to_string(),
+        )
+        .await;
+    assert!(login.starts_with("HTTP/1.1 204"), "{login}");
+    let session = set_cookie(&login, "rc_session").unwrap();
+    let both = format!("{device_cookie}; rc_session={session}");
+    assert_eq!(
+        state(&daemon.api("GET", "/api/session", &both, "").await),
+        "ready"
+    );
+    let mut client = daemon
+        .handshake(Some(&daemon.origin()), Some(&session))
+        .await
+        .unwrap();
+    next_frame(&mut client).await;
+}
+
+#[tokio::test]
+async fn without_a_totp_secret_the_phone_is_told_to_set_it_up() {
+    let daemon = Daemon::bare(320, 240, false).await;
+    let (code, _) = daemon.auth.start_pairing("pixel", auth::now()).unwrap();
+    let paired = daemon
+        .api(
+            "POST",
+            "/api/pair",
+            "",
+            &json!({ "code": code.as_str() }).to_string(),
+        )
+        .await;
+    let device_cookie = format!("rc_device={}", set_cookie(&paired, "rc_device").unwrap());
+    let status = daemon.api("GET", "/api/session", &device_cookie, "").await;
+    assert_eq!(body(&status)["state"], "totp_missing");
+    let login = daemon
+        .api("POST", "/api/login", &device_cookie, r#"{"code":"123456"}"#)
+        .await;
+    assert!(login.starts_with("HTTP/1.1 409"), "{login}");
+    assert_eq!(body(&login)["error"], "totp_missing");
+}
+
+#[tokio::test]
+async fn bad_pairing_codes_and_unpaired_logins_are_refused_then_locked_out() {
+    let daemon = Daemon::bare(320, 240, true).await;
+    let pair = daemon
+        .api("POST", "/api/pair", "", r#"{"code":"guess"}"#)
+        .await;
+    assert!(pair.starts_with("HTTP/1.1 401"), "{pair}");
+    assert_eq!(body(&pair)["error"], "bad_code");
+    let login = daemon
+        .api(
+            "POST",
+            "/api/login",
+            "rc_device=stolen",
+            r#"{"code":"123456"}"#,
+        )
+        .await;
+    assert!(login.starts_with("HTTP/1.1 401"), "{login}");
+    assert_eq!(body(&login)["error"], "unpaired");
+    for _ in 2..auth::MAX_FAILURES {
+        daemon
+            .api("POST", "/api/pair", "", r#"{"code":"guess"}"#)
+            .await;
+    }
+    let locked = daemon
+        .api("POST", "/api/pair", "", r#"{"code":"guess"}"#)
+        .await;
+    assert!(locked.starts_with("HTTP/1.1 429"), "{locked}");
+    assert_eq!(body(&locked)["error"], "locked");
+    assert!(body(&locked)["locked_seconds"].as_u64().unwrap() > 0);
+    let status = daemon.api("GET", "/api/session", "", "").await;
+    assert!(body(&status)["locked_seconds"].as_u64().unwrap() > 0);
+}
+
+#[tokio::test]
+async fn the_api_refuses_other_origins() {
+    let daemon = Daemon::bare(320, 240, true).await;
+    let (code, _) = daemon.auth.start_pairing("pixel", auth::now()).unwrap();
+    let host = daemon.host();
+    let response = daemon
+        .http(
+            "POST",
+            "/api/pair",
+            &host,
+            &[("Origin", "https://evil.example")],
+            &json!({ "code": code.as_str() }).to_string(),
+        )
+        .await;
+    assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+    assert_eq!(daemon.auth.devices(), []);
+}
+
+#[tokio::test]
+async fn revoking_the_device_ends_its_stream_at_once() {
+    let daemon = Daemon::start(320, 240).await;
+    let mut client = daemon.connect().await;
+    next_frame(&mut client).await;
+    let id = daemon.auth.devices()[0].id.clone();
+    daemon.auth.revoke(&id).unwrap();
+    assert_eq!(ending(&mut client).await, EndReason::Revoked);
+    let error = daemon
+        .connect_from(Some(&daemon.origin()))
+        .await
+        .unwrap_err();
+    assert!(error.contains("401"), "{error}");
+}
+
+#[tokio::test]
+async fn signing_out_ends_the_stream_and_the_session() {
+    let daemon = Daemon::start(320, 240).await;
+    let mut client = daemon.connect().await;
+    next_frame(&mut client).await;
+    let session = daemon.session.clone().unwrap();
+    let response = daemon
+        .api("POST", "/api/logout", &format!("rc_session={session}"), "")
+        .await;
+    assert!(response.starts_with("HTTP/1.1 204"), "{response}");
+    assert_eq!(set_cookie(&response, "rc_session").as_deref(), Some(""));
+    assert_eq!(ending(&mut client).await, EndReason::LoggedOut);
+    let error = daemon
+        .connect_from(Some(&daemon.origin()))
+        .await
+        .unwrap_err();
+    assert!(error.contains("401"), "{error}");
+}
+
+#[tokio::test]
+async fn with_control_off_input_is_refused_and_viewing_goes_on() {
+    let daemon = Daemon::start(320, 240).await;
+    let mut client = daemon.connect().await;
+    assert!(next_control(&mut client).await, "control starts on");
+    daemon.auth.set_control(false);
+    assert!(!next_control(&mut client).await);
+    send(&mut client, json!({"type": "move", "x": 5, "y": 5})).await;
+    let ServerMessage::Error { message } = next_json(&mut client).await else {
+        panic!("input with control off is answered with an error");
+    };
+    assert!(message.contains("switched off"), "{message}");
+    assert_eq!(daemon.desktop.events(), []);
+    daemon.desktop.change_screen();
+    next_frame(&mut client).await;
+    daemon.auth.set_control(true);
+    assert!(next_control(&mut client).await);
+    send_and_settle(&mut client, json!({"type": "move", "x": 5, "y": 5})).await;
+    assert_eq!(
+        daemon.desktop.events(),
+        [InputEvent::Move(Point::new(5, 5))]
+    );
+}
+
+#[tokio::test]
+async fn input_is_audited_without_the_typed_text() {
+    let daemon = Daemon::start(320, 240).await;
+    let mut client = daemon.connect().await;
+    send_and_settle(&mut client, json!({"type": "text", "text": "s3cret-pass"})).await;
+    let log = fs::read_to_string(daemon.data.path().join("audit.jsonl")).unwrap();
+    assert!(!log.contains("s3cret-pass"), "{log}");
+    let input = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|event| event["event"] == "input")
+        .unwrap();
+    assert_eq!(input["kind"], "text");
+    assert_eq!(input["chars"], 11);
+    assert!(log.contains("\"connected\""));
 }

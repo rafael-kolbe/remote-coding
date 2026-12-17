@@ -9,16 +9,25 @@
 //! construction). Input is read by a separate task, so a tap is applied
 //! while a frame is still on its way.
 //!
-//! No authentication yet (phase 3): it listens on loopback only, and
-//! [`guard`] keeps web pages on the PC from reaching it.
+//! Only a signed-in phone may open the stream (see [`crate::auth`] and
+//! [`api`]); [`guard`] keeps web pages on the PC and other origins from
+//! reaching it at all. A connection ends when its session is revoked,
+//! signed out or expires; direct control can be switched off on the PC
+//! while viewing goes on.
 
+mod api;
 mod control;
 mod guard;
 mod pacer;
 #[cfg(test)]
 mod tests;
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Router,
@@ -26,16 +35,19 @@ use axum::{
         Request, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
-    http::{HeaderValue, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
-    response::Response,
-    routing::get,
+    response::{IntoResponse as _, Response},
+    routing::{get, post},
 };
 use desktop::{Frame, ImageFormat, InputSink, ScaledView, ScreenSource, Size};
 use futures_util::{SinkExt as _, StreamExt as _, stream::SplitSink};
-use protocol::{ClientMessage, MAX_TEXT_CHARS, ServerMessage};
+use protocol::{ClientMessage, EndReason, MAX_TEXT_CHARS, ServerMessage};
+use serde_json::json;
 use tokio::sync::{mpsc, watch};
 use tower_http::services::ServeDir;
+
+use crate::auth::{self, Auth, SessionInfo};
 
 pub(crate) use guard::AllowedHosts;
 use pacer::Pacer;
@@ -49,6 +61,13 @@ const MAX_MESSAGE_BYTES: usize = MAX_TEXT_CHARS * 4 + 1024;
 pub(crate) struct Desktop {
     pub(crate) screen: Arc<dyn ScreenSource>,
     pub(crate) input: Arc<dyn InputSink>,
+}
+
+/// What every request handler shares.
+#[derive(Clone)]
+pub(crate) struct AppState {
+    desktop: Desktop,
+    auth: Arc<Auth>,
 }
 
 /// How a connection wants its frames.
@@ -81,13 +100,22 @@ impl StreamConfig {
     }
 }
 
-/// Builds the daemon's routes: `/ws` for the stream, the PWA's files from
-/// `web_dir` for everything else, with a [`cache_policy`], all behind the
-/// [`guard`].
-pub(crate) fn router(desktop: Desktop, web_dir: PathBuf, allowed: AllowedHosts) -> Router {
+/// Builds the daemon's routes: `/ws` for the stream, `/api/` for signing
+/// in, the PWA's files from `web_dir` for everything else, with a
+/// [`cache_policy`], all behind the [`guard`].
+pub(crate) fn router(
+    desktop: Desktop,
+    auth: Arc<Auth>,
+    web_dir: PathBuf,
+    allowed: AllowedHosts,
+) -> Router {
     Router::new()
         .route("/ws", get(upgrade))
-        .with_state(desktop)
+        .route("/api/session", get(api::status))
+        .route("/api/pair", post(api::pair))
+        .route("/api/login", post(api::login))
+        .route("/api/logout", post(api::logout))
+        .with_state(AppState { desktop, auth })
         .fallback_service(ServeDir::new(web_dir))
         .layer(middleware::from_fn(cache_policy))
         .layer(middleware::from_fn_with_state(allowed, guard::guard))
@@ -115,28 +143,48 @@ async fn cache_policy(request: Request, next: Next) -> Response {
     response
 }
 
-/// Starts the daemon against the X desktop in `$DISPLAY` and serves until
-/// Ctrl+C or SIGTERM (`docker stop`).
+/// How `remote-coding serve` was asked to run.
+pub(crate) struct Options {
+    /// Address to listen on.
+    pub(crate) listen: SocketAddr,
+    /// The built PWA.
+    pub(crate) web_dir: PathBuf,
+    /// Host names allowed besides loopback.
+    pub(crate) allow_hosts: Vec<String>,
+    /// The PWA's address, for pairing QR codes.
+    pub(crate) public_url: String,
+}
+
+/// Starts the daemon against the X desktop in `$DISPLAY` and the data
+/// directory, and serves until Ctrl+C or SIGTERM (`docker stop`).
 ///
 /// # Errors
 ///
-/// When the X server cannot be reached or the address cannot be bound.
-pub(crate) fn start(
-    listen: SocketAddr,
-    web_dir: PathBuf,
-    allowed_hosts: &[String],
-) -> Result<(), Box<dyn std::error::Error>> {
+/// When the X server cannot be reached, the data directory is unusable,
+/// another daemon runs, or the address cannot be bound.
+pub(crate) fn start(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let x11 = Arc::new(desktop::X11Desktop::connect()?);
     let desktop = Desktop {
         screen: x11.clone(),
         input: x11,
     };
-    let allowed = AllowedHosts::loopback_and(allowed_hosts);
+    let dir = crate::commands::data_dir()?;
+    // Control starts on (decided with the user); `control off` on the PC.
+    let auth = Arc::new(Auth::open(dir.clone(), true)?);
+    let allowed = AllowedHosts::loopback_and(&options.allow_hosts);
     // Several threads: one phone's encoding must not stall another's input.
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(run(desktop, listen, web_dir, allowed))?;
+        .block_on(async move {
+            let admin = crate::admin::bind(&dir)?;
+            tokio::spawn(crate::admin::serve(
+                admin,
+                Arc::clone(&auth),
+                options.public_url,
+            ));
+            run(desktop, auth, options.listen, options.web_dir, allowed).await
+        })?;
     Ok(())
 }
 
@@ -147,6 +195,7 @@ pub(crate) fn start(
 /// When the address cannot be bound or the server fails.
 pub(crate) async fn run(
     desktop: Desktop,
+    auth: Arc<Auth>,
     listen: SocketAddr,
     web_dir: PathBuf,
     allowed: AllowedHosts,
@@ -156,7 +205,7 @@ pub(crate) async fn run(
         "remote-coding: serving {} on http://{listen}",
         web_dir.display()
     );
-    axum::serve(listener, router(desktop, web_dir, allowed))
+    axum::serve(listener, router(desktop, auth, web_dir, allowed))
         .with_graceful_shutdown(shutdown())
         .await
 }
@@ -176,30 +225,77 @@ async fn shutdown() {
     }
 }
 
-async fn upgrade(State(desktop): State<Desktop>, upgrade: WebSocketUpgrade) -> Response {
+/// `GET /ws`: only with a valid session.
+async fn upgrade(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let Some(session) = api::session_of(&state, &headers, auth::now()) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
     upgrade
         .max_message_size(MAX_MESSAGE_BYTES)
-        .on_upgrade(move |socket| connection(socket, desktop))
+        .on_upgrade(move |socket| connection(socket, state, session))
 }
 
+/// Room for notices waiting to go to the phone. A full queue means the
+/// phone floods us with bad input; dropping extra error messages is fine.
+const NOTICES: usize = 16;
+
+/// How long the last notice of an ended session may take to go out.
+const FAREWELL: Duration = Duration::from_secs(2);
+
 /// One phone, from connect to disconnect.
-async fn connection(socket: WebSocket, desktop: Desktop) {
+async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
+    let AppState { desktop, auth } = state;
+    let device = session.device.as_str().to_owned();
+    let mut live = auth.connect(&session);
+    let mut control = auth.control();
     let (sender, mut receiver) = socket.split();
     let (config_tx, config_rx) = watch::channel(StreamConfig::default());
-    let (errors_tx, errors_rx) = mpsc::channel::<String>(16);
-    let frames = tokio::spawn(stream_frames(
+    let (notices, notices_rx) = mpsc::channel::<ServerMessage>(NOTICES);
+    let _ = notices.try_send(ServerMessage::Control {
+        allowed: *control.borrow_and_update(),
+    });
+    let mut frames = tokio::spawn(stream_frames(
         sender,
         desktop.screen.clone(),
         config_rx,
-        errors_rx,
+        notices_rx,
     ));
+    auth.audit()
+        .record("connected", json!({ "device": device }));
+    let expiry = tokio::time::sleep(Duration::from_secs(
+        session.expires.saturating_sub(auth::now()),
+    ));
+    tokio::pin!(expiry);
 
-    while let Some(Ok(message)) = receiver.next().await {
+    let ended = loop {
+        let message = tokio::select! {
+            message = receiver.next() => message,
+            changed = live.ended.changed() => {
+                match (changed, *live.ended.borrow()) {
+                    (Ok(()), Some(reason)) => break Some(reason),
+                    // The registry went away: the daemon is stopping.
+                    (Err(_), _) => break None,
+                    (Ok(()), None) => continue,
+                }
+            }
+            () = &mut expiry => break Some(EndReason::Expired),
+            changed = control.changed() => {
+                if changed.is_ok() {
+                    let allowed = *control.borrow_and_update();
+                    let _ = notices.try_send(ServerMessage::Control { allowed });
+                }
+                continue;
+            }
+        };
         let text = match message {
-            Message::Text(text) => text,
-            Message::Close(_) => break,
+            Some(Ok(Message::Text(text))) => text,
+            Some(Ok(Message::Close(_)) | Err(_)) | None => break None,
             // Pings are answered by axum; binary from the phone means nothing.
-            _ => continue,
+            Some(Ok(_)) => continue,
         };
         let outcome = match serde_json::from_str::<ClientMessage>(&text) {
             Err(error) => Err(format!("unreadable message: {error}")),
@@ -211,7 +307,13 @@ async fn connection(socket: WebSocket, desktop: Desktop) {
                 config_tx.send_replace(StreamConfig::from_request(max_width, max_height, quality));
                 Ok(())
             }
+            Ok(_) if !*control.borrow() => {
+                Err("direct control is switched off on the PC; viewing only".to_owned())
+            }
             Ok(input) => {
+                let mut event = control::describe(&input);
+                event["device"] = json!(device);
+                auth.audit().record("input", event);
                 // Awaited before the next message, so input keeps its order.
                 let (screen, sink) = (desktop.screen.clone(), desktop.input.clone());
                 tokio::task::spawn_blocking(move || {
@@ -222,12 +324,21 @@ async fn connection(socket: WebSocket, desktop: Desktop) {
             }
         };
         if let Err(error) = outcome {
-            // A full queue means the phone is flooding us with bad input;
-            // dropping the extra error messages is fine.
-            let _ = errors_tx.try_send(error);
+            let _ = notices.try_send(ServerMessage::Error { message: error });
         }
+    };
+
+    if let Some(reason) = ended {
+        // The frame loop sends it, closes the socket and stops.
+        let _ = notices.send(ServerMessage::Ended { reason }).await;
+        if tokio::time::timeout(FAREWELL, &mut frames).await.is_err() {
+            frames.abort();
+        }
+    } else {
+        frames.abort();
     }
-    frames.abort();
+    auth.audit()
+        .record("disconnected", json!({ "device": device, "reason": ended }));
 }
 
 type Sender = SplitSink<WebSocket, Message>;
@@ -237,7 +348,7 @@ async fn stream_frames(
     mut sender: Sender,
     screen: Arc<dyn ScreenSource>,
     mut config: watch::Receiver<StreamConfig>,
-    mut errors: mpsc::Receiver<String>,
+    mut notices: mpsc::Receiver<ServerMessage>,
 ) {
     let mut pacer = Pacer::default();
     let mut last: Option<(Frame, ScaledView, StreamConfig)> = None;
@@ -306,8 +417,10 @@ async fn stream_frames(
                 }
                 pacer.wake();
             }
-            Some(error) = errors.recv() => {
-                if send_json(&mut sender, &ServerMessage::Error { message: error }).await.is_err() {
+            Some(notice) = notices.recv() => {
+                let last = matches!(notice, ServerMessage::Ended { .. });
+                if send_json(&mut sender, &notice).await.is_err() || last {
+                    let _ = sender.close().await;
                     return;
                 }
             }

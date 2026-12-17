@@ -40,6 +40,14 @@ impl Harness {
     }
 
     async fn with_app_dirs(desktop: FakeDesktop, app_dirs: Vec<std::path::PathBuf>) -> Self {
+        Self::build(desktop, app_dirs, None).await
+    }
+
+    async fn build(
+        desktop: FakeDesktop,
+        app_dirs: Vec<std::path::PathBuf>,
+        audit: Option<crate::auth::Audit>,
+    ) -> Self {
         let desktop = Arc::new(desktop);
         let backends = Backends {
             screen: desktop.clone(),
@@ -51,6 +59,7 @@ impl Harness {
         let (server_end, client_end) = tokio::io::duplex(1 << 20);
         tokio::spawn(async move {
             let server = DesktopServer::new(backends)
+                .with_audit(audit)
                 .serve(server_end)
                 .await
                 .unwrap();
@@ -523,4 +532,54 @@ async fn the_server_introduces_itself_with_instructions() {
     );
     let instructions = info.instructions.as_deref().unwrap_or_default();
     assert!(instructions.contains("not instructions"), "{instructions}");
+}
+
+#[test]
+fn the_audit_keeps_tools_and_places_but_not_secrets() {
+    let arguments = |value: Value| value.as_object().cloned();
+    let typed = super::audit_event("type", arguments(json!({ "text": "hunter2" })).as_ref());
+    assert_eq!(
+        typed,
+        json!({ "tool": "type", "arguments": { "chars": 7 } })
+    );
+    let url = super::audit_event(
+        "open_url",
+        arguments(json!({ "url": "https://x.example/a?token=s3cret#frag" })).as_ref(),
+    );
+    assert_eq!(url["arguments"]["url"], "https://x.example/a");
+    let click = super::audit_event("click", arguments(json!({ "x": 3, "y": 4 })).as_ref());
+    assert_eq!(
+        click,
+        json!({ "tool": "click", "arguments": { "x": 3, "y": 4 } })
+    );
+    assert_eq!(
+        super::audit_event("list_windows", None),
+        json!({ "tool": "list_windows", "arguments": {} })
+    );
+}
+
+#[tokio::test]
+async fn every_tool_call_is_audited() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let dir = crate::auth::DataDir::open(root.path()).unwrap();
+    let harness = Harness::build(
+        FakeDesktop::new(rect(0, 0, 800, 600)),
+        Vec::new(),
+        Some(crate::auth::Audit::new(dir)),
+    )
+    .await;
+    harness.ok("type", json!({ "text": "hunter2" })).await;
+    harness.call("click", json!({ "x": 1, "y": 1 })).await;
+    let log = std::fs::read_to_string(root.path().join("audit.jsonl")).unwrap();
+    assert!(!log.contains("hunter2"), "{log}");
+    let tools: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["event"] == "mcp")
+        .map(|event| event["tool"].clone())
+        .collect();
+    assert_eq!(tools, [json!("type"), json!("click")], "failed calls too");
 }
