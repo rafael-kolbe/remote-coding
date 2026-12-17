@@ -313,9 +313,13 @@ element("fit", HTMLButtonElement).addEventListener("click", () => {
 });
 
 // Hides the browser's own bars, which take most of a phone held sideways.
-// The installed app opens like this already (manifest: fullscreen).
+// The installed app opens like this already (manifest: fullscreen), so it
+// has no use for the button.
 const fullButton = element("full", HTMLButtonElement);
-if (!document.fullscreenEnabled) fullButton.hidden = true;
+// Checked once, at load: later, the button's own fullscreen matches
+// display-mode too, and the button must stay to leave it.
+const installed = window.matchMedia("(display-mode: fullscreen), (display-mode: standalone)").matches;
+if (installed || !document.fullscreenEnabled) fullButton.hidden = true;
 fullButton.addEventListener("click", () => {
   if (document.fullscreenElement === null) {
     void document.documentElement.requestFullscreen({ navigationUI: "hide" }).catch(() => {
