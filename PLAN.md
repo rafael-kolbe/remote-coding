@@ -1,0 +1,223 @@
+# remote-coding — plano
+
+Controlar o PC pelo celular: ver a tela ao vivo (com zoom), mexer nela, e pedir
+coisas a um Claude que roda no PC com acesso ao sistema todo — terminal,
+navegador, pastas, qualquer janela.
+
+O PC faz tudo; o celular é só controle remoto. A conta do Claude existe só no
+PC.
+
+> Este arquivo é a fonte da verdade do design. Decisões e o porquê delas:
+> seção [Decisões](#decisões) (e `docs/decisions/` quando houver código).
+> Como trabalhar no repositório: `CLAUDE.md`.
+
+## Abordagem: híbrida
+
+O chat com o Claude **não é feito aqui**: usa o **Remote Control** do Claude
+Code (`/remote-control` ou `claude remote-control`), que já liga o app Claude do
+Android a uma sessão rodando no PC — mensagens, aprovações, diffs, notificações,
+sem abrir porta nenhuma.
+
+O que o Remote Control não faz, e é o que este projeto faz:
+
+1. **Dar ao Claude mãos no desktop** — um servidor MCP com ferramentas de tela,
+   mouse, teclado e janelas, para qualquer sessão do Claude Code (inclusive as
+   do Remote Control).
+2. **Mostrar a tela do PC no celular** — uma PWA com a tela ao vivo, zoom e
+   controle direto por toque.
+
+No celular, então, são dois apps: o **Claude** (conversa) e a **PWA
+remote-coding** (tela). Se alternar entre eles incomodar, migramos para a
+[abordagem completa](#migração-para-a-abordagem-completa).
+
+```
+ Celular
+ ├── app Claude ──────── Remote Control (Anthropic, só saída do PC) ──┐
+ │                                                                    ▼
+ │                                                    sessão `claude` no PC
+ │                                                       │ stdio (MCP)
+ │                                                       ▼
+ │                                         remote-coding mcp  ── X11 ──┐
+ │                                                                     │
+ └── PWA remote-coding                                                 │
+       │ HTTPS + WebSocket                                             │
+       ▼                                                               │
+     Cloudflare Access → cloudflared_tunnel → nginx_proxy              │
+       │                                                               │
+       ▼                                                               ▼
+     remote-coding serve ── captura de tela / input ──────────── desktop X11
+```
+
+## Componentes
+
+Um binário só, `remote-coding`, com subcomandos. A parte de desktop (captura e
+input) é compartilhada entre os dois papéis.
+
+### 1. Desktop (biblioteca interna)
+
+Captura de tela via X11 (SHM) e input via XTest, atrás de traits
+(`ScreenSource`, `InputSink`): implementação X11 agora, fakes nos testes, e
+Wayland no futuro se a sessão mudar.
+
+### 2. Servidor MCP (`remote-coding mcp`)
+
+Servidor MCP por stdio (crate `rmcp`), registrado no Claude Code com escopo de
+usuário (`claude mcp add --scope user desktop -- remote-coding mcp`): toda
+sessão passa a ter as ferramentas, inclusive as do Remote Control. Como o
+processo nasce da sessão do Claude, herda o `DISPLAY`.
+
+| Ferramenta | O que faz |
+| --- | --- |
+| `screenshot` | imagem da tela, de um monitor ou de uma janela, redimensionada |
+| `click(x, y, botão)` / `scroll` / `drag` / `move` | mouse |
+| `type(texto)` / `key(combinação)` | teclado |
+| `list_windows` / `focus_window` / `close_window` | janelas (EWMH) |
+| `open_app(nome)` / `open_url(url)` / `open_path(caminho)` | `xdg-open`, `.desktop` |
+
+- **Coordenadas:** o `screenshot` informa a escala usada; `click` recebe
+  coordenadas na imagem e converte para a tela real. Erro de escala é o bug
+  clássico desse tipo de ferramenta: testado com fakes de resoluções variadas.
+- **Permissões:** pelo próprio sistema do Claude Code. `screenshot` e
+  `list_windows` liberados; o que clica, digita ou fecha pede aprovação — que
+  chega no celular pelo Remote Control.
+- **Navegador:** para páginas web o Claude in Chrome (`--chrome`) já é melhor
+  (lê o DOM); o MCP de desktop cobre o resto (apps, janelas, diálogos do
+  sistema).
+
+### 3. Tela no celular (`remote-coding serve` + PWA)
+
+Daemon HTTP/WS (axum + tokio) em `127.0.0.1:8084`, servindo a PWA e a tela.
+
+- **MVP:** captura → JPEG → WebSocket binário. Só manda quando a imagem muda;
+  fps adaptativo (2–10); qualidade e escala ajustáveis. Backpressure: frame
+  velho é descartado, vale sempre o mais recente.
+- **PWA:** TypeScript estrito + Vite, sem framework pesado. `<canvas>` com
+  pinch-zoom e pan; duplo toque alterna tela inteira ↔ 100%. Tipos do protocolo
+  gerados do Rust (`ts-rs`): mudou uma mensagem, o TypeScript para de compilar.
+- **Controle direto:** toque = clique, toque longo = botão direito, dois dedos =
+  scroll, teclado virtual. Para quando é mais rápido clicar do que explicar.
+- **Depois:** H.264 com WebCodecs (menos banda fora de casa); destacar na tela
+  onde o Claude acabou de clicar/digitar.
+
+### 4. Sempre disponível
+
+Para não depender de um terminal aberto: serviços `systemd --user` na sessão
+gráfica — `remote-coding serve` e `claude remote-control` (modo servidor, abre
+sessões novas pelo celular numa pasta escolhida).
+
+## Segurança
+
+O Remote Control cuida da segurança do chat (só conexões de saída, credenciais
+de curta duração, opção de dispositivos confiáveis). O que é deste projeto é a
+**PWA da tela**, que permite ver e controlar o desktop — tão sensível quanto o
+próprio Claude. Camadas, de fora para dentro:
+
+1. **Cloudflare Access.** Aplicação no Zero Trust cobrindo o subdomínio, com
+   política "só o meu e-mail". Quem não passou nunca chega ao túnel.
+2. **JWT do Access validado no daemon.** Toda requisição precisa do
+   `Cf-Access-Jwt-Assertion` válido (assinatura, `aud`, expiração). O que chegar
+   à origem sem passar pelo Cloudflare é recusado.
+3. **Dispositivo pareado.** Pareamento só **na frente do PC**:
+   `remote-coding pair` mostra um QR com código de uso único (2 min). Ler o QR
+   prova presença física — é o "autenticação só local". O celular recebe um
+   token de dispositivo (256 bits; o PC guarda só o hash).
+4. **TOTP (2FA).** `remote-coding totp-setup` cria o segredo (QR para
+   Aegis/Google Authenticator). Abrir sessão exige token + código TOTP; a sessão
+   expira. Tentativas erradas: limite e bloqueio temporário.
+5. **Revogação a qualquer momento pelo PC.** `remote-coding devices revoke <id>`
+   invalida o token **e derruba as conexões abertas** daquele dispositivo.
+6. **Ver ≠ controlar.** O controle direto é uma permissão à parte, que pode ser
+   desligada no PC sem afetar a visualização.
+7. **Kill switch.** `remote-coding stop` e um atalho global no PC derrubam
+   tudo; botão no celular encerra a própria sessão.
+8. **Auditoria.** Log JSONL: logins, pareamentos, revogações, cada ação de
+   controle direto e cada ferramenta do MCP usada.
+
+Do lado do MCP: **prompt injection** — o Claude vai ler telas e páginas, e texto
+na tela não é ordem. A aprovação de clique/digitação (item 2 dos componentes)
+é a rede de segurança. As regras globais (`~/.claude/CLAUDE.md`: nada em PROD,
+nada de `kubectl`) valem em toda sessão, inclusive as do Remote Control.
+
+Segredos (TOTP, hashes de token, chave de sessão) em
+`~/.local/share/remote-coding/`, permissão `600`, fora do repositório.
+
+## Rede e acesso externo
+
+- **Contexto seguro:** PWA (service worker) exige HTTPS, então o caminho padrão
+  é sempre o domínio via Cloudflare, mesmo em casa.
+- **Desenvolvimento:** `adb reverse tcp:8084 tcp:8084` com o celular no USB:
+  o `localhost` do celular vira o PC, e `localhost` conta como contexto seguro.
+- **Do nginx ao daemon:** o nginx está em container na `proxy_net` e o daemon no
+  host. Previsto: `extra_hosts: host.docker.internal:host-gateway` no nginx e o
+  daemon escutando também no IP da bridge Docker (nunca `0.0.0.0`). Decidido na
+  fase 4.
+- **Rota:** subdomínio novo no túnel + `nginx/conf.d/13-remote.conf` com
+  WebSocket.
+- **Tela pelo túnel:** WebSocket, não WebRTC — o túnel do cloudflared não passa
+  UDP.
+- **Guia do Cloudflare:** `docs/cloudflare-access.md`, escrito na fase 4, passo
+  a passo, configurando junto.
+
+## Fases
+
+Cada fase termina com tudo testado, documentado e `make check` verde.
+
+### Fase 0 — Fundação
+- Workspace Rust (`crates/protocol`, `crates/desktop`, `crates/remote-coding`),
+  lints iguais aos do rpg (clippy `all` + `pedantic`, `missing_docs`, `unsafe`
+  proibido), `Makefile` com `make check`.
+- Regra de comentários no commit: `scripts/stale-comments.py` (adaptado do rpg,
+  com `--staged`) e hooks (ver `CLAUDE.md`, "Comments").
+
+### Fase 1 — MCP de desktop
+- `crates/desktop` (X11 + fakes) e `remote-coding mcp` com as ferramentas.
+- Registrado no Claude Code; permissões configuradas. **Já útil sozinho:** pelo
+  Remote Control, o Claude passa a abrir e operar janelas.
+
+### Fase 2 — Tela ao vivo (localhost)
+- `remote-coding serve` + PWA: tela em JPEG, zoom/pan, controle direto.
+- Só `127.0.0.1`; testado no PC e no celular via `adb reverse`.
+
+### Fase 3 — Autenticação e segurança
+- Pareamento por QR, TOTP, tokens de dispositivo, revogação com desconexão,
+  limite de tentativas, sessões com expiração, ver ≠ controlar, auditoria,
+  kill switch.
+
+### Fase 4 — Acesso externo e sempre ligado
+- JWT do Access, rota no túnel, server block no nginx,
+  `docs/cloudflare-access.md`, serviços `systemd --user` (daemon e
+  `claude remote-control`).
+
+### Fase 5 — Refinamentos
+- H.264 via WebCodecs, multi-monitor, destaque das ações do Claude na tela,
+  atalho da PWA para abrir o app Claude.
+
+## Migração para a abordagem completa
+
+Se dois apps incomodarem: a PWA ganha o chat. O daemon sobe o `claude` em modo
+streaming (`claude -p --input-format stream-json --output-format stream-json`,
+com `--resume` e `--permission-prompt-tool` apontando para uma ferramenta
+`approve` do próprio MCP) e repassa os eventos ao celular. A conversa deixa de
+passar pelos servidores da Anthropic para sincronizar, e a segurança do chat
+passa a ser toda nossa. O MCP de desktop, a tela e a autenticação continuam
+iguais: nada das fases 1–4 se perde.
+
+## Decisões
+
+| Decisão | Por quê |
+| --- | --- |
+| Híbrida: chat pelo Remote Control | Chat, aprovações e notificações prontos e seguros; o projeto foca no que não existe (tela e desktop). |
+| Rust | O compilador pega mais erros; um binário só, sem runtime. |
+| PWA em vez de app nativo | Sem Play Store nem build Android; o Chrome já dá zoom e instalação. |
+| MCP por stdio, escopo de usuário | Toda sessão do Claude ganha as ferramentas, sem daemon intermediário. |
+| Tela por WebSocket, não WebRTC | O túnel não passa UDP; funciona igual dentro e fora de casa. |
+| Access + JWT validado + pareamento + TOTP | Defesa em camadas: ver e controlar o desktop é tão sensível quanto o Claude. |
+| Sempre pelo domínio, mesmo na LAN | PWA exige HTTPS; evita certificado local. |
+| Captura/input atrás de traits | Testes com fakes e caminho aberto para Wayland. |
+
+## Em aberto
+
+- Lista inicial de ferramentas do MCP liberadas sem aprovação.
+- Duração da sessão da PWA e timeout por inatividade.
+- Subdomínio final.
+- Atalho global do kill switch no PC.

@@ -1,0 +1,16 @@
+/target
+
+# Web
+/web/node_modules
+/web/dist
+/web/coverage
+
+# Local credentials and data
+.env
+
+# Editor / OS
+.DS_Store
+*.swp
+
+# Claude Code personal overrides
+.claude/settings.local.json
