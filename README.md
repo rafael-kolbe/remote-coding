@@ -2,8 +2,10 @@
 
 Control your Linux PC from your phone, with Claude doing the work.
 
-- **Chat:** [Claude Code's Remote Control](https://code.claude.com/docs)
-  (the Claude app or claude.ai/code). Not built here.
+- **Chat, by text or voice:** in the same app as the screen, straight to
+  [Claude Code](https://code.claude.com/docs) on the PC, in any folder you
+  pick, continuing any of its conversations. Permission requests come to
+  the phone, to allow or deny.
 - **Hands on the desktop:** an MCP server that lets Claude Code sessions on
   the PC take screenshots, click, type, scroll, drag, manage windows and open
   apps, URLs and files.
@@ -13,15 +15,18 @@ Control your Linux PC from your phone, with Claude doing the work.
 
 The PC does all the work; the phone is only a remote control. Nothing is
 reachable until you switch it on (`make online`), and switching it off
-(`make offline`) takes it all away.
+(`make offline`) takes it all away. Claude Code's own
+[Remote Control](https://code.claude.com/docs) (the Claude app) is optional:
+`make remote-control-on`.
 
 ```
-phone ──(Claude app)──────────► Anthropic ◄── claude remote-control ─┐
-                                                                      │ docker exec
-phone ──(app, adb: Wi-Fi or USB)──────────────────────────────┐       ▼
+phone ──(app, adb: Wi-Fi or USB)──────────────────────────────┐
 phone ──(app, https, optional)──► Cloudflare Access ─► tunnel ─┼─► remote-coding container
-                                                               │   ├─ serve: screen + touch
-                                                               └─► └─ mcp: desktop tools
+                                                               │   ├─ serve: screen, touch, chat
+                                                               │   └─ mcp: desktop tools ◄─┐
+                                                               ▼                           │
+                                                chat service (PC) ─► claude ───────────────┘
+                                                                       └─► Anthropic
 ```
 
 ## Install
@@ -32,8 +37,7 @@ You need:
   "Ubuntu on Xorg" (or "GNOME on Xorg") from the gear on the login screen.
   Wayland is not supported yet.
 - **Docker** with Compose v2.24 or newer, usable by your user.
-- **[Claude Code](https://code.claude.com/docs)**, signed in, with Remote
-  Control available on your plan.
+- **[Claude Code](https://code.claude.com/docs)**, signed in.
 - **An Android phone** with Chrome, for the local way (no account or domain
   needed). An iPhone works only through a domain: see
   [`docs/cloudflare-access.md`](docs/cloudflare-access.md).
@@ -56,8 +60,7 @@ make install
    group, the session type): those it only explains.
 3. **Sets things up:** downloads the ready-made image (no Rust or Node on
    your PC; it builds one only if none is published for your version),
-   installs the on/off services
-   (you choose the folder where the phone's Claude sessions open), gives
+   installs the on/off services (the app's chat among them), gives
    Claude Code the desktop tools, sets up the authenticator app, connects
    the phone through adb (Wi-Fi or USB), and pairs and installs the app.
 4. **Shows how to do any step by hand** when the automatic way fails (a phone
@@ -69,7 +72,7 @@ It is safe to run again: whatever is already done is skipped.
 ## Use
 
 ```sh
-make online    # the screen, the desktop tools, Remote Control, and the phone's watcher
+make online    # the screen, the desktop tools, the app's chat, and the phone's watcher
 make offline   # all off: nothing of this PC answers the phone
 ```
 
@@ -92,7 +95,8 @@ On the phone:
 | One finger | Pan the view, or drag on the PC (✋ / ➤ button) |
 | Double tap | Fit the screen ↔ 100% |
 | ⌨ | The phone's keyboard types on the PC |
-| ⋯ | Switch between local and domain, sign out |
+| 💬 | The chat with Claude (below) |
+| ⋯ | Full screen, switch between local and domain, sign out |
 
 Above the toolbar, a line says what Claude does on the PC as it happens
 ("Claude está colando 120 caracteres…"), and what it did last, so you need
@@ -101,6 +105,30 @@ down puts the toolbar in a column on the right, beside the screen.
 
 The app updates itself after a new build is deployed.
 
+### The chat
+
+💬 opens the chat beside the screen: the lower half with the phone
+standing, the left side with it lying down, so you see what Claude does
+while you talk to it.
+
+- 📁 picks the folder, anywhere in your home (hidden folders left out), and
+  how much Claude may do on its own: **Ask** (asks before changing
+  anything) or **Auto** (Claude Code's classifier allows what is safe and
+  asks about the rest). "Abrir chat aqui" starts Claude Code there.
+- 🕘 lists the folder's conversations, newest first, including those
+  started in a terminal or through Remote Control: tap one to continue it,
+  with its last messages shown.
+- 🎤 dictates in Portuguese with Chrome's speech recognition (free, no
+  key): the words appear in the box as you speak, to check before sending.
+  Tap again to stop.
+- Claude's answer appears as it is written; ■ stops it. Each permission
+  request shows what Claude wants to do, with Permitir and Negar; one left
+  unanswered is denied after 10 minutes. While the chat is hidden, 💬
+  blinks when a request waits.
+
+Every phone signed in sees the same chat. In view-only mode
+(`make control-off`) the chat is off too.
+
 ## Update
 
 ```sh
@@ -108,10 +136,12 @@ make update
 ```
 
 Moves this clone to the latest release and puts back on what was on, with
-the new version: the container (its ready-made image), the phone's watcher,
-the installed units. Remote Control keeps running (the update may come from
-one of its sessions); if its unit changed, `make update` says so, and
-`make offline` then `make online` picks it up. Open Claude sessions lose the
+the new version: the container (its ready-made image), the chat service,
+the phone's watcher, the installed units. Remote Control, if you have it,
+keeps running (the update may come from one of its sessions); if its unit
+changed, `make update` says so, and `make offline` then `make online` picks
+it up. Coming from 1.x, Remote Control stays switched on as it was, and the
+app's chat is added: `make remote-control-off` if you no longer want it. Open Claude sessions lose the
 desktop tools while the container restarts: `/mcp` reconnects them.
 
 It changes nothing when the clone has files edited by hand, another branch
@@ -136,7 +166,17 @@ this way. It replaces what the clipboard held.
 Coordinates always refer to the last screenshot. Text on the screen is never
 taken as an instruction: the server says so to Claude.
 
-## Privacy: screenshots
+## Privacy
+
+### The chat
+
+What you type or say in the chat goes to Anthropic, like any Claude Code
+conversation (it is one, on your account). The microphone uses Chrome's
+speech recognition: the audio goes through Google. The audit log keeps
+what was asked (open a folder, answer a request) and a message's length,
+never its text.
+
+### Screenshots
 
 - **They go to Anthropic.** To know where to click, Claude takes screenshots
   of your screen, and each one is sent to Anthropic with the conversation,
@@ -167,8 +207,9 @@ Seeing and controlling the desktop is as sensitive as Claude itself:
    codes lock sign-in for 5 minutes.
 4. **Revocation** from the PC drops the phone's connections at once;
    **view-only** mode switches control off without dropping the view.
-5. **Audit log** of sign-ins, pairings, every touch input and every MCP
-   tool call. Typed text is logged by length only.
+5. **Audit log** of sign-ins, pairings, every touch input, every chat
+   command and every MCP tool call. Typed text and chat messages are logged
+   by length only.
 6. **The domain, if you add it:** Cloudflare Access lets only your e-mail
    through, and the daemon checks Access's token again on every request.
 
@@ -185,7 +226,7 @@ are stored only as hashes.
 | `make pair LOCAL=1 NAME=…` | Pair another phone through adb (`make pair` through the domain) |
 | `make audit [LINES=50]` | Last entries of the audit log |
 | `make totp-replace` | A new TOTP secret; the old one works until the new one is confirmed |
-| `make service-install WORKDIR=…` | Change the folder where the phone's Claude sessions open |
+| `make remote-control-on [WORKDIR=…]` / `make remote-control-off` | Claude Code's Remote Control (the Claude app) as well, opening new sessions in `WORKDIR` / no longer |
 
 ## Develop
 
@@ -207,8 +248,9 @@ x86-64 (`.github/workflows/image.yml`); other architectures build it locally.
   `protocol` (messages, with generated TypeScript types) and `remote-coding`
   (the binary: MCP server, screen daemon, auth).
 - The PWA is in `web/`: TypeScript and Vite, no framework.
-- The install and the phone's watcher are in `scripts/` (`setup.py`,
-  `phone.py`), in Python, tested with `unittest`.
+- The install, the update, the phone's watcher and the chat service are in
+  `scripts/` (`setup.py`, `update.py`, `phone.py`, `chat.py`), in Python
+  without dependencies, tested with `unittest`.
 
 ## License
 

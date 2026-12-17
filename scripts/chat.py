@@ -1,0 +1,628 @@
+#!/usr/bin/env python3
+"""The PC's chat service (phase 7): Claude Code for the chat in the phone's
+app, on the host, where the PC's folders and the signed-in `claude` are.
+
+The screen daemon runs in the container and cannot start `claude` nor see
+the PC's folders, so this service does both and talks to the daemon over a
+unix socket in the data directory (`chat.sock`, mode 600 in a 700
+directory; the container sees the same directory). The daemon is its only
+client: it checks the phone's session and passes commands on; this checks
+what only the PC can (folders inside the home, not hidden).
+
+On the socket, one JSON object a line (see the `protocol` crate's
+`ChatCommand` and `ChatEvent`): `{"from": <connection>, "command": {...}}` in,
+`{"to": <connection or null>, "event": {...}}` out.
+
+The conversations of a folder (Claude Code's `/resume`) come from Claude
+Code's own files, `~/.claude/projects/<folder>/<id>.jsonl`: Claude Code
+offers no list to other programs. A change in that format may break the list
+(and the past messages shown on continuing one) until this is fixed; the
+conversations themselves stay where they are.
+
+One chat at a time: opening another ends the one before (its session stays
+on the PC, to continue later). Claude Code runs in its integration mode
+(`claude -p` with stream-json in and out), which gives the answer as it is
+written, each tool used, and every permission request, answered from the
+phone. A request left unanswered is denied after a while, so a forgotten
+phone never leaves Claude waiting forever.
+
+`chat.py serve` (the `remote-coding-chat.service` unit, started by
+`make online`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import shutil
+import signal
+import sys
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+DATA_DIR = Path.home() / ".local/share/remote-coding"
+SOCKET = "chat.sock"
+
+# Claude Code's names for the modes the phone offers.
+MODES = {"ask": "default", "auto": "auto"}
+
+# How long a permission request waits for the phone before it is denied.
+ANSWER_WITHIN = 600.0
+
+# The events of the current chat kept for a daemon that connects later
+# (restarted); the daemon keeps its own for the phones.
+HISTORY = 2000
+
+# The longest line read from Claude Code: a tool result can be large, and
+# the default limit of asyncio's reader (64 KiB) is not enough.
+LINE_LIMIT = 64 * 1024 * 1024
+
+# Folders listed at most, so a folder with thousands of children does not
+# flood the phone.
+MAX_DIRS = 500
+
+# What a summary line of a tool use keeps.
+SUMMARY_CHARS = 200
+
+# Conversations listed at most, newest first.
+MAX_SESSIONS = 50
+
+# A conversation's title, when it is its first message, cut to this.
+TITLE_CHARS = 100
+
+# Past events shown on continuing a conversation: its end, where it stopped.
+PAST_EVENTS = 300
+
+
+# How Claude Code marks, as a message of the person's, a turn stopped midway.
+INTERRUPTED = "[Request interrupted by user"
+
+
+def projects_dir() -> Path:
+    """Where Claude Code keeps its conversations."""
+    config = os.environ.get("CLAUDE_CONFIG_DIR")
+    return (Path(config) if config else Path.home() / ".claude") / "projects"
+
+
+def claude_command(claude: str, mode: str, resume: str | None) -> list[str]:
+    """The command line of one chat."""
+    command = [
+        claude,
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        # Every permission request comes to this service (on stdout, as a
+        # control request) instead of being denied on its own.
+        "--permission-prompts",
+        "host",
+        "--permission-prompt-tool",
+        "stdio",
+        "--permission-mode",
+        MODES[mode],
+    ]
+    if resume is not None:
+        command += ["--resume", resume]
+    return command
+
+
+# ---------------------------------------------------------------------------
+# Folders: what the phone may see and open.
+
+
+def allowed_folder(path: str, home: Path) -> Path | None:
+    """`path` resolved, when it is a folder inside `home` (or `home`
+    itself) with no hidden part; `None` otherwise. Links are followed first,
+    so one cannot lead outside."""
+    try:
+        resolved = Path(path).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    home = home.resolve()
+    if resolved != home and home not in resolved.parents:
+        return None
+    if any(part.startswith(".") for part in resolved.relative_to(home).parts):
+        return None
+    return resolved if resolved.is_dir() else None
+
+
+def list_dirs(path: str | None, home: Path) -> dict[str, Any]:
+    """The `dirs` event for `path` (the home when `None`), or an `error`.
+    A folder that is gone is listed from its nearest ancestor still there:
+    the phone starts from the last chat's folder, which may have been
+    deleted since."""
+    asked = Path(path) if path else home
+    while not asked.exists() and asked != asked.parent:
+        asked = asked.parent
+    folder = allowed_folder(str(asked), home)
+    if folder is None:
+        return {"kind": "error", "message": "Pasta fora da home, escondida ou inexistente."}
+    try:
+        # A link that leads out of the home would only be refused on opening.
+        names = sorted(
+            (
+                entry.name
+                for entry in os.scandir(folder)
+                if not entry.name.startswith(".")
+                and entry.is_dir()
+                and allowed_folder(entry.path, home) is not None
+            ),
+            key=str.casefold,
+        )
+    except OSError as error:
+        return {"kind": "error", "message": f"Não consegui ler a pasta: {error.strerror}"}
+    parent = None if folder == home.resolve() else str(folder.parent)
+    return {"kind": "dirs", "path": str(folder), "parent": parent, "dirs": names[:MAX_DIRS]}
+
+
+# ---------------------------------------------------------------------------
+# Conversations kept on the PC (Claude Code's own files).
+
+
+def project_dir(projects: Path, folder: Path) -> Path:
+    """Claude Code's folder for the conversations held in `folder`: its path
+    with every character but letters and digits turned into `-`."""
+    return projects / re.sub(r"[^A-Za-z0-9]", "-", str(folder))
+
+
+def prompt_text(record: dict[str, Any]) -> str | None:
+    """What the person wrote in a `user` record, or `None` when it is not a
+    message of theirs: tool results, Claude Code's own notes (`isMeta`),
+    subagents' (`isSidechain`), and the tags Claude Code wraps around
+    commands and reminders."""
+    if record.get("type") != "user" or record.get("isMeta") or record.get("isSidechain"):
+        return None
+    content = (record.get("message") or {}).get("content")
+    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
+    if not isinstance(blocks, list):
+        return None
+    texts = []
+    for block in blocks:
+        if not isinstance(block, dict) or block.get("type") != "text":
+            continue
+        text = str(block.get("text", "")).strip()
+        # Left out: Claude Code's own tags, and the note it leaves where a turn was stopped.
+        if text and not (text.startswith("<") and text.endswith(">")) and not text.startswith(INTERRUPTED):
+            texts.append(text)
+    return "\n\n".join(texts) or None
+
+
+def session_summary(path: Path) -> dict[str, Any] | None:
+    """The list's entry for one conversation file, or `None` for one with
+    nothing the person wrote. Its title: the one given to it (`/rename`),
+    else the one Claude Code made, else its first message."""
+    custom = generated = first = None
+    try:
+        updated = int(path.stat().st_mtime)
+        with path.open(encoding="utf-8", errors="replace") as lines:
+            for line in lines:
+                # Most lines are neither a title nor a message: skip them
+                # without decoding them, the files can be large.
+                wanted = '"custom-title"' in line or '"ai-title"' in line
+                if not wanted and (first is not None or '"user"' not in line):
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                kind = record.get("type")
+                if kind == "custom-title" and record.get("customTitle"):
+                    custom = str(record["customTitle"])
+                elif kind == "ai-title" and record.get("aiTitle"):
+                    generated = str(record["aiTitle"])
+                elif first is None:
+                    first = prompt_text(record)
+    except OSError:
+        return None
+    if first is None:
+        return None
+    title = custom or generated or first
+    return {"id": path.stem, "title": one_line(title)[:TITLE_CHARS], "updated": updated}
+
+
+def list_sessions(projects: Path, folder: Path) -> list[dict[str, Any]]:
+    """The conversations held in `folder`, newest first."""
+    try:
+        files = [entry for entry in project_dir(projects, folder).glob("*.jsonl") if entry.is_file()]
+        files.sort(key=lambda entry: entry.stat().st_mtime, reverse=True)
+    except OSError:
+        return []
+    found = []
+    for path in files:
+        summary = session_summary(path)
+        if summary is not None:
+            found.append(summary)
+            if len(found) == MAX_SESSIONS:
+                break
+    return found
+
+
+def past_events(path: Path) -> list[dict[str, Any]]:
+    """The end of a conversation, as chat events: what the person wrote,
+    Claude's text and the tools it used."""
+    events: list[dict[str, Any]] = []
+    try:
+        with path.open(encoding="utf-8", errors="replace") as lines:
+            for line in lines:
+                if '"user"' not in line and '"assistant"' not in line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if record.get("type") == "user":
+                    text = prompt_text(record)
+                    if text is not None:
+                        events.append({"kind": "user_text", "text": text})
+                elif record.get("type") == "assistant" and not record.get("isSidechain"):
+                    for block in (record.get("message") or {}).get("content") or []:
+                        if not isinstance(block, dict):
+                            continue
+                        if block.get("type") == "text" and str(block.get("text", "")).strip():
+                            events.append({"kind": "text", "text": str(block["text"])})
+                        elif block.get("type") == "tool_use":
+                            name = str(block.get("name", "?"))
+                            events.append(
+                                {"kind": "tool", "name": name, "summary": tool_summary(name, block.get("input") or {})}
+                            )
+    except OSError:
+        return []
+    return events[-PAST_EVENTS:]
+
+
+# ---------------------------------------------------------------------------
+# Claude Code's output, as chat events.
+
+
+def one_line(text: str) -> str:
+    line = " ".join(text.split())
+    return line if len(line) <= SUMMARY_CHARS else line[: SUMMARY_CHARS - 1] + "…"
+
+
+def tool_summary(name: str, tool_input: dict[str, Any]) -> str:
+    """What a tool was used on, in one line: the command, the file, the
+    pattern; for others, their first text argument."""
+    for key in ("command", "file_path", "path", "pattern", "url", "query", "description"):
+        value = tool_input.get(key)
+        if isinstance(value, str) and value:
+            return one_line(value)
+    for value in tool_input.values():
+        if isinstance(value, str) and value:
+            return one_line(value)
+    return ""
+
+
+@dataclass
+class Translator:
+    """Turns Claude Code's stream-json lines into chat events. Keeps what a
+    line alone cannot tell: whether the answer's text already came in
+    pieces, and whether the turn under way was interrupted."""
+
+    streamed: bool = False
+    interrupted: bool = False
+
+    def events(self, message: dict[str, Any]) -> list[dict[str, Any]]:
+        kind = message.get("type")
+        if kind == "system" and message.get("subtype") == "init":
+            session = message.get("session_id")
+            return [{"kind": "session", "session_id": session}] if isinstance(session, str) else []
+        if kind == "stream_event":
+            event = message.get("event") or {}
+            delta = event.get("delta") or {}
+            if event.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
+                self.streamed = True
+                return [{"kind": "text", "text": delta.get("text", "")}]
+            return []
+        if kind == "assistant":
+            # Subagents' messages carry a parent: only the main answer shows.
+            if message.get("parent_tool_use_id") is not None:
+                return []
+            found = []
+            for block in (message.get("message") or {}).get("content") or []:
+                if block.get("type") == "tool_use":
+                    name = str(block.get("name", "?"))
+                    found.append(
+                        {"kind": "tool", "name": name, "summary": tool_summary(name, block.get("input") or {})}
+                    )
+                elif block.get("type") == "text" and not self.streamed:
+                    # Without the pieces (an older Claude Code), the whole text.
+                    found.append({"kind": "text", "text": block.get("text", "")})
+            self.streamed = False
+            return found
+        if kind == "result":
+            error = None
+            if self.interrupted:
+                error = "Interrompido."
+            elif message.get("is_error") or message.get("subtype") != "success":
+                error = one_line(str(message.get("result") or message.get("subtype") or "erro"))
+            self.interrupted = False
+            self.streamed = False
+            return [{"kind": "turn_end", "error": error}]
+        return []
+
+
+# ---------------------------------------------------------------------------
+# The service.
+
+
+@dataclass
+class Chat:
+    """One Claude Code process and what it waits for."""
+
+    process: asyncio.subprocess.Process
+    cwd: str
+    mode: str
+    translator: Translator = field(default_factory=Translator)
+    # Permission requests waiting for the phone: id -> the tool's input.
+    pending: dict[str, dict[str, Any]] = field(default_factory=dict)
+    timers: dict[str, asyncio.TimerHandle] = field(default_factory=dict)
+    closing: bool = False
+    # The end of what Claude Code said on stderr: why it exited, if it did.
+    stderr: bytes = b""
+    stderr_task: asyncio.Task[None] | None = None
+
+
+class Service:
+    """The chat service: the clients (daemons) connected, the chat open,
+    and its events so far."""
+
+    def __init__(
+        self, claude: str, home: Path, answer_within: float = ANSWER_WITHIN, projects: Path | None = None
+    ) -> None:
+        self.claude = claude
+        self.home = home
+        self.projects = projects if projects is not None else projects_dir()
+        self.answer_within = answer_within
+        self.clients: set[asyncio.StreamWriter] = set()
+        self.chat: Chat | None = None
+        self.history: list[dict[str, Any]] = []
+
+    # -- to the daemons ------------------------------------------------------
+
+    def emit(self, event: dict[str, Any], to: int | None = None) -> None:
+        """Sends an event to every daemon; one for the whole chat is kept."""
+        if to is None:
+            if event["kind"] == "opened":
+                self.history = []
+            if event["kind"] not in ("dirs", "error"):
+                self.history.append(event)
+                del self.history[: max(0, len(self.history) - HISTORY)]
+        line = (json.dumps({"to": to, "event": event}, ensure_ascii=False) + "\n").encode()
+        for writer in list(self.clients):
+            try:
+                writer.write(line)
+            except (ConnectionError, RuntimeError):
+                self.clients.discard(writer)
+
+    async def client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """One daemon, until it goes away. It gets the chat so far first."""
+        self.clients.add(writer)
+        for event in self.history:
+            writer.write((json.dumps({"to": None, "event": event}, ensure_ascii=False) + "\n").encode())
+        try:
+            while line := await reader.readline():
+                try:
+                    request = json.loads(line)
+                    await self.handle(int(request["from"]), request["command"])
+                except (ValueError, KeyError, TypeError) as error:
+                    print(f"chat: bad request: {error}", file=sys.stderr, flush=True)
+        except ConnectionError:
+            # The daemon went away (its container restarting): it connects again.
+            pass
+        finally:
+            self.clients.discard(writer)
+            writer.close()
+
+    # -- commands ------------------------------------------------------------
+
+    async def handle(self, sender: int, command: dict[str, Any]) -> None:
+        op = command.get("op")
+        if op == "list_dirs":
+            self.emit(list_dirs(command.get("path"), self.home), to=sender)
+        elif op == "sessions":
+            folder = allowed_folder(str(command["cwd"]), self.home)
+            if folder is None:
+                self.emit({"kind": "error", "message": "Pasta fora da home, escondida ou inexistente."}, to=sender)
+                return
+            # Reading the files takes a moment: the chat open goes on meanwhile.
+            sessions = await asyncio.to_thread(list_sessions, self.projects, folder)
+            self.emit({"kind": "sessions", "cwd": str(folder), "sessions": sessions}, to=sender)
+        elif op == "open":
+            await self.open(sender, str(command["cwd"]), str(command["mode"]), command.get("resume"))
+        elif self.chat is None:
+            self.emit({"kind": "error", "message": "Nenhum chat aberto: escolha uma pasta."}, to=sender)
+        elif op == "send":
+            self.send(str(command["text"]))
+        elif op == "interrupt":
+            self.chat.translator.interrupted = True
+            self.write({"type": "control_request", "request_id": f"interrupt-{uuid.uuid4()}",
+                        "request": {"subtype": "interrupt"}})
+        elif op == "answer":
+            self.answer(str(command["request_id"]), bool(command["allow"]))
+        elif op == "close":
+            await self.close(None)
+        else:
+            self.emit({"kind": "error", "message": f"Comando desconhecido: {op}"}, to=sender)
+
+    async def open(self, sender: int, cwd: str, mode: str, resume: Any) -> None:
+        folder = allowed_folder(cwd, self.home)
+        if folder is None:
+            self.emit({"kind": "error", "message": "Pasta fora da home, escondida ou inexistente."}, to=sender)
+            return
+        if mode not in MODES:
+            self.emit({"kind": "error", "message": f"Modo desconhecido: {mode}"}, to=sender)
+            return
+        resume = resume if isinstance(resume, str) else None
+        # The daemon checks it too; here it also names a file.
+        if resume is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", resume):
+            self.emit({"kind": "error", "message": "Sessão inválida."}, to=sender)
+            return
+        await self.close(None)
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *claude_command(self.claude, mode, resume),
+                cwd=folder,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=LINE_LIMIT,
+            )
+        except OSError as error:
+            self.emit({"kind": "error", "message": f"Não consegui abrir o Claude Code: {error}"}, to=sender)
+            return
+        chat = Chat(process=process, cwd=str(folder), mode=mode)
+        self.chat = chat
+        self.emit({"kind": "opened", "cwd": str(folder), "mode": mode})
+        if resume is not None:
+            self.emit({"kind": "session", "session_id": resume})
+            # Where the conversation stopped, to read before going on.
+            past = await asyncio.to_thread(past_events, project_dir(self.projects, folder) / f"{resume}.jsonl")
+            for event in past:
+                self.emit(event)
+            if past:
+                self.emit({"kind": "turn_end", "error": None})
+        asyncio.create_task(self.read(chat))
+        chat.stderr_task = asyncio.create_task(self.drain_stderr(chat))
+
+    def write(self, message: dict[str, Any]) -> None:
+        chat = self.chat
+        if chat is None or chat.process.stdin is None or chat.process.stdin.is_closing():
+            return
+        chat.process.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode())
+
+    def send(self, text: str) -> None:
+        self.emit({"kind": "user_text", "text": text})
+        self.write({"type": "user", "message": {"role": "user", "content": text}})
+
+    def answer(self, request_id: str, allow: bool) -> None:
+        chat = self.chat
+        if chat is None or request_id not in chat.pending:
+            # Answered already (by another phone, or the wait ran out).
+            return
+        tool_input = chat.pending.pop(request_id)
+        timer = chat.timers.pop(request_id, None)
+        if timer is not None:
+            timer.cancel()
+        if allow:
+            response = {"behavior": "allow", "updatedInput": tool_input}
+        else:
+            response = {"behavior": "deny", "message": "Negado pelo celular."}
+        self.write({"type": "control_response", "response": {
+            "subtype": "success", "request_id": request_id, "response": response}})
+        self.emit({"kind": "answered", "request_id": request_id, "allowed": allow})
+
+    async def close(self, reason: str | None) -> None:
+        """Ends the chat open, if any."""
+        chat = self.chat
+        if chat is None:
+            return
+        self.chat = None
+        chat.closing = True
+        for timer in chat.timers.values():
+            timer.cancel()
+        if chat.process.returncode is None:
+            if chat.process.stdin is not None:
+                chat.process.stdin.close()
+            try:
+                await asyncio.wait_for(chat.process.wait(), 5)
+            except asyncio.TimeoutError:
+                chat.process.terminate()
+                await chat.process.wait()
+        self.emit({"kind": "closed", "reason": reason})
+
+    # -- Claude Code's output ------------------------------------------------
+
+    async def drain_stderr(self, chat: Chat) -> None:
+        """Keeps reading stderr, so a chatty Claude Code never blocks on a
+        full pipe, and keeps its end."""
+        assert chat.process.stderr is not None
+        while data := await chat.process.stderr.read(4096):
+            chat.stderr = (chat.stderr + data)[-4096:]
+
+    async def read(self, chat: Chat) -> None:
+        """Claude Code's output, until it exits."""
+        assert chat.process.stdout is not None
+        while line := await chat.process.stdout.readline():
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if chat is not self.chat:
+                break
+            if message.get("type") == "control_request":
+                self.permission(chat, message)
+                continue
+            for event in chat.translator.events(message):
+                self.emit(event)
+        if chat is self.chat and not chat.closing:
+            await chat.process.wait()
+            if chat.stderr_task is not None:
+                await chat.stderr_task
+            said = one_line(chat.stderr.decode(errors="replace"))
+            self.chat = None
+            for timer in chat.timers.values():
+                timer.cancel()
+            self.emit({"kind": "closed", "reason": said or f"o Claude Code saiu ({chat.process.returncode})"})
+
+    def permission(self, chat: Chat, message: dict[str, Any]) -> None:
+        request = message.get("request") or {}
+        request_id = str(message.get("request_id", ""))
+        if request.get("subtype") != "can_use_tool" or not request_id:
+            return
+        tool = str(request.get("tool_name", "?"))
+        tool_input = request.get("input") or {}
+        chat.pending[request_id] = tool_input
+        summary = tool_summary(tool, tool_input) or one_line(str(request.get("description", "")))
+        self.emit({"kind": "permission", "request_id": request_id, "tool": tool, "summary": summary})
+        chat.timers[request_id] = asyncio.get_running_loop().call_later(
+            self.answer_within, self.answer, request_id, False
+        )
+
+
+async def serve(service: Service, socket: Path, signals: bool = True) -> None:
+    """Listens on `socket` (only this user may connect) until SIGTERM or
+    SIGINT (`signals`; tests cancel it instead)."""
+    if socket.is_socket():
+        socket.unlink()
+    old = os.umask(0o177)
+    try:
+        server = await asyncio.start_unix_server(service.client, path=str(socket), limit=LINE_LIMIT)
+    finally:
+        os.umask(old)
+    stop = asyncio.Event()
+    if signals:
+        loop = asyncio.get_running_loop()
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(signum, stop.set)
+    async with server:
+        await stop.wait()
+    await service.close("o serviço do chat foi desligado")
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("command", choices=["serve"])
+    parser.add_argument("--claude", default=shutil.which("claude"), help="the claude binary")
+    parser.add_argument("--data", type=Path, default=DATA_DIR, help="the data directory")
+    args = parser.parse_args(argv)
+    if args.claude is None:
+        print("claude não está no PATH.", file=sys.stderr)
+        return 1
+    if not args.data.is_dir():
+        print(f"{args.data} não existe: rode make up uma vez.", file=sys.stderr)
+        return 1
+    print(f"chat: listening on {args.data / SOCKET}", flush=True)
+    asyncio.run(serve(Service(args.claude, Path.home()), args.data / SOCKET))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

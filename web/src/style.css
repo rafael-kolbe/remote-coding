@@ -283,9 +283,21 @@ body.typing #menu {
 }
 
 #menu button {
+  display: block;
+  width: 100%;
   min-width: 96px;
+  margin: 2px 0;
+  padding: 0 12px;
   font-size: 16px;
+  white-space: nowrap;
+}
+
+#menu #logout {
   background: #522;
+}
+
+#menu button[hidden] {
+  display: none;
 }
 
 #drag-mode .drag-icon,
@@ -309,4 +321,424 @@ body.typing #menu {
 #menu a[hidden],
 #auth-switch-way[hidden] {
   display: none;
+}
+
+/* --- The chat with Claude Code (chat-view.ts) ---------------------------
+
+   Open, it shares the window with the screen: the lower half standing up,
+   the left part lying down. The canvas shrinks to the rest (main.ts sizes
+   its bitmap from the element), so the screen stays whole beside it. */
+
+:root {
+  /* The window above the keyboard, which the chat and the screen share. */
+  --free-height: calc(100dvh - var(--keyboard, 0px));
+  --chat-width: 42vw;
+}
+
+#chat {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: var(--keyboard, 0px);
+  height: calc(var(--free-height) * 0.5);
+  display: flex;
+  flex-direction: column;
+  background: #111;
+  border-top: 1px solid #333;
+}
+
+#chat[hidden],
+#chat [hidden] {
+  display: none;
+}
+
+body.chatting #screen {
+  height: calc(var(--free-height) * 0.5);
+}
+
+/* The toolbar and Claude's line sit on the screen's lower edge, above the
+   chat. */
+body.chatting:not(.typing) #toolbar {
+  bottom: calc(var(--keyboard, 0px) + var(--free-height) * 0.5 + 8px);
+}
+
+body.chatting:not(.typing) #activity {
+  bottom: calc(var(--keyboard, 0px) + var(--free-height) * 0.5 + 60px);
+}
+
+@media (orientation: landscape) {
+  #chat {
+    top: 0;
+    right: auto;
+    width: var(--chat-width);
+    height: auto;
+    border-top: 0;
+    border-right: 1px solid #333;
+  }
+
+  body.chatting #screen {
+    left: var(--chat-width);
+    width: calc(100% - var(--chat-width));
+    height: calc(100% - var(--keyboard, 0px));
+  }
+
+  body.chatting:not(.typing) #toolbar {
+    bottom: auto;
+  }
+
+  /* Centred over the screen, not over the chat beside it. */
+  body.chatting #status {
+    left: calc(var(--chat-width) + (100% - var(--chat-width)) / 2);
+  }
+
+  body.chatting:not(.typing) #activity {
+    bottom: calc(8px + env(safe-area-inset-bottom, 0));
+    max-width: calc(100vw - var(--chat-width) - 72px);
+  }
+}
+
+body.signed-out #chat {
+  display: none;
+}
+
+#chat-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-bottom: 1px solid #222;
+}
+
+#chat-header button,
+#chat-form button {
+  min-width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 10px;
+  background: #222;
+  color: #eee;
+  font-size: 18px;
+}
+
+#chat-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+#chat-folder {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#chat-mode {
+  color: #8a8;
+  font-size: 12px;
+}
+
+#chat-log {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overscroll-behavior: contain;
+}
+
+.entry {
+  max-width: 92%;
+  padding: 6px 10px;
+  border-radius: 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.entry.user {
+  align-self: flex-end;
+  background: #1d4d33;
+}
+
+.entry.claude {
+  align-self: flex-start;
+  background: #222;
+}
+
+/* Claude's answer, from Markdown: compact, as in a chat. */
+.entry.claude {
+  white-space: normal;
+}
+
+.entry.claude > :first-child {
+  margin-top: 0;
+}
+
+.entry.claude > :last-child {
+  margin-bottom: 0;
+}
+
+.entry.claude p,
+.entry.claude ul,
+.entry.claude ol,
+.entry.claude pre,
+.entry.claude blockquote,
+.entry.claude .table {
+  margin: 6px 0;
+}
+
+.entry.claude p,
+.entry.claude li,
+.entry.claude blockquote {
+  white-space: pre-wrap;
+}
+
+.entry.claude h3,
+.entry.claude h4 {
+  margin: 10px 0 4px;
+  font-size: 15px;
+}
+
+.entry.claude ul,
+.entry.claude ol {
+  padding-left: 20px;
+}
+
+.entry.claude blockquote {
+  padding-left: 8px;
+  border-left: 3px solid #555;
+  color: #bbb;
+}
+
+.entry.claude code {
+  padding: 0 3px;
+  border-radius: 4px;
+  background: #0006;
+  font: 13px ui-monospace, monospace;
+}
+
+.entry.claude pre {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #0008;
+  overflow-x: auto;
+}
+
+.entry.claude pre code {
+  padding: 0;
+  background: none;
+  white-space: pre;
+}
+
+.entry.claude a {
+  color: #8cf;
+}
+
+.entry.claude .table {
+  overflow-x: auto;
+}
+
+.entry.claude table {
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.entry.claude th,
+.entry.claude td {
+  padding: 3px 6px;
+  border: 1px solid #444;
+  text-align: left;
+  vertical-align: top;
+}
+
+.entry.tool,
+.entry.note {
+  align-self: flex-start;
+  padding: 2px 4px;
+  color: #999;
+  font-size: 12px;
+}
+
+.entry.note.error {
+  color: #f88;
+}
+
+.entry.permission {
+  align-self: stretch;
+  max-width: none;
+  background: #332a10;
+  border: 1px solid #a80;
+}
+
+.entry.permission p {
+  margin: 0 0 6px;
+}
+
+.entry.permission .answer {
+  display: flex;
+  gap: 8px;
+}
+
+.entry.permission button {
+  flex: 1;
+  height: 40px;
+  border: 0;
+  border-radius: 8px;
+  color: #fff;
+  font-size: 16px;
+}
+
+.entry.permission .allow {
+  background: #2a6;
+}
+
+.entry.permission .deny {
+  background: #733;
+}
+
+.entry.permission .answered {
+  margin: 0;
+  color: #bbb;
+  font-size: 13px;
+}
+
+#chat-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 6px;
+  border-top: 1px solid #222;
+}
+
+#chat-input {
+  flex: 1;
+  min-height: 40px;
+  max-height: 120px;
+  padding: 9px 10px;
+  box-sizing: border-box;
+  border: 1px solid #333;
+  border-radius: 10px;
+  background: #0a0a0a;
+  color: #eee;
+  font: 15px system-ui, sans-serif;
+  resize: none;
+}
+
+#chat-form #chat-send {
+  background: #2a6;
+}
+
+#chat-form #chat-stop {
+  background: #733;
+}
+
+/* Listening: red and pulsing, so an open microphone is never missed. */
+#chat-form #chat-mic.on {
+  background: #b33;
+  animation: working 0.8s ease-in-out infinite alternate;
+}
+
+#chat-picker {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 6px;
+  gap: 6px;
+}
+
+#picker-path {
+  color: #8cf;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+#picker-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+#picker-list button {
+  padding: 10px;
+  border: 0;
+  border-radius: 8px;
+  background: #1a1a1a;
+  color: #eee;
+  font-size: 15px;
+  text-align: left;
+}
+
+#picker-list button.up {
+  color: #8cf;
+}
+
+/* A conversation: its title, and when it last changed on the right. */
+#picker-list button.session {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+#picker-list button small {
+  flex: none;
+  color: #888;
+  font-size: 12px;
+}
+
+#picker-list p {
+  color: #888;
+}
+
+#picker-actions {
+  display: flex;
+  gap: 6px;
+}
+
+#picker-mode,
+#picker-sessions,
+#picker-open,
+#picker-end {
+  height: 40px;
+  border: 0;
+  border-radius: 8px;
+  font-size: 15px;
+}
+
+#picker-sessions {
+  padding: 0 10px;
+  background: #234;
+  color: #eee;
+}
+
+#picker-mode {
+  flex: none;
+  padding: 0 6px;
+  background: #222;
+  color: #eee;
+}
+
+#picker-open {
+  flex: 1;
+  background: #2a6;
+  color: #fff;
+}
+
+#picker-end {
+  background: #522;
+  color: #eee;
+}
+
+/* A permission waits while the chat is hidden: the button says so. */
+#toolbar #chat-button.alert {
+  background: #a80;
+  animation: working 0.8s ease-in-out infinite alternate;
 }

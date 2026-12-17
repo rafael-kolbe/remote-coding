@@ -14,7 +14,7 @@ SHELL := /bin/bash
 # shell that has not loaded ~/.cargo/env.
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: help install update phone cleanup-install cleanup-uninstall setup up down online offline mcp-register adb service-install service-uninstall service-status pair devices revoke control-on control-off totp-setup totp-replace totp-confirm audit web check check-rust check-web check-scripts check-skipped-tests test-x11 fmt docs stale-comments
+.PHONY: help install update phone cleanup-install cleanup-uninstall setup up down online offline mcp-register adb service-install service-uninstall service-status remote-control-install remote-control-on remote-control-off pair devices revoke control-on control-off totp-setup totp-replace totp-confirm audit web check check-rust check-web check-scripts check-skipped-tests test-x11 fmt docs stale-comments
 
 help:
 	@echo "  make install         guided install: checks this PC, asks before each change, pairs the phone"
@@ -28,9 +28,11 @@ help:
 	@echo "  make pair [NAME=pixel]   QR code that pairs one phone through the domain (2 minutes)"
 	@echo "  make pair LOCAL=1    the same, through adb (http://localhost:8084 on the phone)"
 	@echo "  make phone           find the phone (adb) and point its localhost:8084 at this PC"
-	@echo "  make online          switch on: the container and Claude Code's Remote Control"
-	@echo "  make offline         switch off both: nothing of this PC answers the phone"
-	@echo "  make service-install once: the units make online starts [WORKDIR=folder for new sessions]"
+	@echo "  make online          switch on: the container (screen, desktop tools) and the app's chat"
+	@echo "  make offline         switch it all off: nothing of this PC answers the phone"
+	@echo "  make service-install once: the units make online starts (the chat, the phone's watcher)"
+	@echo "  make remote-control-on [WORKDIR=~/Projetos]   optional: Claude Code's Remote Control too"
+	@echo "  make remote-control-off                       no Remote Control from now on"
 	@echo "  make cleanup-install delete the desktop tools' screenshots older than 24 h, hourly"
 	@echo "  make devices         paired phones; make revoke ID=<id> unpairs one and drops it"
 	@echo "  make control-off     viewing only from the phone; make control-on to allow control"
@@ -121,34 +123,37 @@ adb: phone
 
 # The switch, by hand only (decided with the user): `online` makes this PC
 # reachable from the phone (the screen and the desktop tools in the
-# container, Claude Code's Remote Control); `offline` takes both away. The
-# domain, when set up, also needs its reverse proxy, switched on its own.
-# `online` also says when a newer release is out (only says: `make update`).
+# container, the app's chat service, and Claude Code's Remote Control for
+# whoever switched it on with `make remote-control-on`); `offline` takes it
+# all away. The domain, when set up, also needs its reverse proxy, switched
+# on its own. `online` also says when a newer release is out (only says:
+# `make update`).
 REMOTE_CONTROL := claude-remote-control.service
 # Keeps the phone connected through adb while online (scripts/phone.py).
 PHONE_WATCH := remote-coding-phone.service
+# Claude Code for the chat in the phone's app (scripts/chat.py).
+CHAT := remote-coding-chat.service
 UNIT_DIR := $(HOME)/.config/systemd/user
 
 online: up
-	@[ -f "$(UNIT_DIR)/$(REMOTE_CONTROL)" ] || { echo "run make service-install once first"; exit 1; }
-	systemctl --user start $(REMOTE_CONTROL)
+	@[ -f "$(UNIT_DIR)/$(CHAT)" ] || { echo "run make service-install once first"; exit 1; }
+	systemctl --user start $(CHAT)
+	@if [ -f "$(UNIT_DIR)/$(REMOTE_CONTROL)" ]; then systemctl --user start $(REMOTE_CONTROL); fi
 	@if [ -f "$(UNIT_DIR)/$(PHONE_WATCH)" ]; then systemctl --user start $(PHONE_WATCH); fi
 	@-python3 scripts/update.py check --notify
 
 offline:
-	-systemctl --user stop $(PHONE_WATCH) $(REMOTE_CONTROL)
+	-systemctl --user stop $(PHONE_WATCH) $(CHAT) $(REMOTE_CONTROL)
 	$(COMPOSE) down
 
 # The units, with paths filled in. Installed, never enabled: only
-# `make online` starts them. WORKDIR is where Remote Control opens new
-# sessions; the phone's watcher only when adb is installed.
-WORKDIR ?= $(HOME)
+# `make online` starts them. The phone's watcher only when adb is installed.
 service-install:
 	@CLAUDE=$$(command -v claude) || { echo "claude is not on PATH"; exit 1; }; \
-	WORKDIR=$$(realpath -e "$(WORKDIR)") || { echo "WORKDIR $(WORKDIR) does not exist"; exit 1; }; \
 	mkdir -p "$(UNIT_DIR)"; \
-	sed -e "s|@CLAUDE@|$$CLAUDE|g" -e "s|@WORKDIR@|$$WORKDIR|g" \
-		"systemd/$(REMOTE_CONTROL)" > "$(UNIT_DIR)/$(REMOTE_CONTROL)"; \
+	sed -e "s|@PYTHON@|$$(command -v python3)|g" -e "s|@CLAUDE@|$$CLAUDE|g" \
+		-e "s|@SCRIPT@|$(CURDIR)/scripts/chat.py|g" \
+		"systemd/$(CHAT)" > "$(UNIT_DIR)/$(CHAT)"; \
 	if ADB=$$(command -v adb); then \
 		sed -e "s|@PYTHON@|$$(command -v python3)|g" -e "s|@ADB@|$$ADB|g" \
 			-e "s|@SCRIPT@|$(CURDIR)/scripts/phone.py|g" \
@@ -156,9 +161,29 @@ service-install:
 	fi
 	systemctl --user daemon-reload
 
+# Optional: Claude Code's Remote Control, to chat from the Claude app as
+# well. Its unit, once installed, is what makes `make online` start it;
+# WORKDIR is where it opens new sessions.
+WORKDIR ?= $(HOME)
+remote-control-install:
+	@CLAUDE=$$(command -v claude) || { echo "claude is not on PATH"; exit 1; }; \
+	WORKDIR=$$(realpath -e "$(WORKDIR)") || { echo "WORKDIR $(WORKDIR) does not exist"; exit 1; }; \
+	mkdir -p "$(UNIT_DIR)"; \
+	sed -e "s|@CLAUDE@|$$CLAUDE|g" -e "s|@WORKDIR@|$$WORKDIR|g" \
+		"systemd/$(REMOTE_CONTROL)" > "$(UNIT_DIR)/$(REMOTE_CONTROL)"
+	systemctl --user daemon-reload
+
+remote-control-on: remote-control-install
+	systemctl --user start $(REMOTE_CONTROL)
+
+remote-control-off:
+	-systemctl --user stop $(REMOTE_CONTROL)
+	cd "$(UNIT_DIR)" && rm -f $(REMOTE_CONTROL)
+	systemctl --user daemon-reload
+
 service-uninstall:
-	-systemctl --user stop $(PHONE_WATCH) $(REMOTE_CONTROL)
-	cd "$(UNIT_DIR)" && rm -f $(REMOTE_CONTROL) $(PHONE_WATCH)
+	-systemctl --user stop $(PHONE_WATCH) $(CHAT) $(REMOTE_CONTROL)
+	cd "$(UNIT_DIR)" && rm -f $(REMOTE_CONTROL) $(CHAT) $(PHONE_WATCH)
 	systemctl --user daemon-reload
 
 # The hourly deletion of the desktop tools' screenshots older than 24 hours,
@@ -177,7 +202,7 @@ cleanup-uninstall:
 	systemctl --user daemon-reload
 
 service-status:
-	-systemctl --user --no-pager status $(REMOTE_CONTROL) $(PHONE_WATCH)
+	-systemctl --user --no-pager status $(REMOTE_CONTROL) $(CHAT) $(PHONE_WATCH)
 
 # Administration runs inside the container, against the running daemon.
 # A terminal when there is one (so a QR code lines up), plain pipes otherwise.

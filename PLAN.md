@@ -27,8 +27,9 @@ O que o Remote Control não faz, e é o que este projeto faz:
    controle direto por toque.
 
 No celular, então, são dois apps: o **Claude** (conversa) e a **PWA
-remote-coding** (tela). Se alternar entre eles incomodar, migramos para a
-[abordagem completa](#migração-para-a-abordagem-completa).
+remote-coding** (tela). Alternar entre eles incomodou: na fase 7 o chat entra
+no próprio app ([Fase 7](#fase-7--chat-e-voz-no-app-v200)), e o app do Claude
+fica opcional.
 
 ```
  Celular
@@ -307,8 +308,8 @@ no Cloudflare: o caminho principal é o local (adb); o domínio fica opcional.
   o host do site, o nome do arquivo.
 - **Barra de ícones com o celular deitado (v1.3.0):** em paisagem, vira uma coluna à
   direita, na faixa preta ao lado da tela, em vez de cobrir a parte de baixo.
-- **Próxima versão: o chat dentro do app** (ver "Migração para a abordagem
-  completa"), para não alternar entre a tela e o app do Claude.
+- **Próxima versão: o chat dentro do app** (fase 7), para não alternar entre
+  a tela e o app do Claude.
 - **Colar (`paste`, v1.2.0):** o Slack (e outros apps Electron, editores ricos)
   processa uns 5 caracteres por segundo e embaralha ou perde teclas digitadas
   mais rápido. O `paste` põe o texto na área de transferência do X11 e aperta
@@ -324,21 +325,93 @@ no Cloudflare: o caminho principal é o local (adb); o domínio fica opcional.
 - H.264 via WebCodecs, multi-monitor, destaque das ações do Claude na tela,
   atalho da PWA para abrir o app Claude.
 
-## Migração para a abordagem completa
+### Fase 7 — Chat e voz no app (v2.0.0)
+O app ganha o chat: texto ou voz, direto com o Claude Code do PC, sem passar
+pelo app do Claude. O Remote Control continua, desligado por padrão, para quem
+quiser (`make online` não o liga mais sozinho).
 
-Se dois apps incomodarem: a PWA ganha o chat. O daemon sobe o `claude` em modo
-streaming (`claude -p --input-format stream-json --output-format stream-json`,
-com `--resume` e `--permission-prompt-tool` apontando para uma ferramenta
-`approve` do próprio MCP) e repassa os eventos ao celular. A conversa deixa de
-passar pelos servidores da Anthropic para sincronizar, e a segurança do chat
-passa a ser toda nossa. O MCP de desktop, a tela e a autenticação continuam
-iguais: nada das fases 1–4 se perde.
+- **Serviço do chat no PC (`scripts/chat.py`, unidade
+  `remote-coding-chat.service`):** o daemon roda no container, que não enxerga
+  as pastas do PC nem o `claude`. Um serviço no PC, em Python sem dependências
+  (como o vigia do celular), lista pastas, sobe e mantém as sessões do Claude
+  Code e conversa com o daemon por um socket na pasta de dados (`700`). O
+  daemon repassa tudo ao celular pelo WebSocket de sempre, com a mesma
+  autenticação; em "só visualização", o chat fica bloqueado.
+- **Claude Code em modo de integração:** `claude -p --input-format stream-json
+  --output-format stream-json --include-partial-messages
+  --permission-prompts host [--resume <id>]`, na pasta escolhida. Eventos
+  estruturados: texto da resposta enquanto é escrito, cada ferramenta e o
+  resultado, pedidos de permissão. Uma sessão por conversa aberta; mensagem
+  enviada durante uma resposta entra na fila; botão de parar (interromper).
+  As ferramentas de desktop (MCP, escopo de usuário) entram em toda sessão.
+- **Escolher a pasta:** um botão do app abre a árvore de pastas do PC a partir
+  da home: só pastas, sem as escondidas; o caminho selecionado no topo;
+  "Abrir chat aqui". Qualquer pasta, não só a de projetos.
+- **Aprovações no app:** sem o Remote Control, os pedidos de permissão chegam
+  ao serviço (`--permission-prompts host`) e o app mostra um cartão com o que
+  o Claude quer fazer, "Permitir" e "Negar". Modo da sessão escolhível: Ask
+  (pergunta antes de mudar algo) ou Auto (o classificador do Claude Code
+  aprova o que é seguro e pergunta o resto). Pedido sem resposta não trava
+  para sempre: vence e é negado.
+- **Sessões (o `/resume`):** um botão no chat lista as conversas daquela
+  pasta (data e começo) para continuar. As do Remote Control também ficam no
+  PC como sessões comuns (`~/.claude/projects/<pasta>/<id>.jsonl`), então
+  nada se perde. O Claude Code não oferece essa lista a outros programas: o
+  serviço lê os arquivos de conversa, e uma mudança no formato deles pode
+  quebrar a lista até um ajuste (as conversas continuam lá).
+- **Microfone:** botão 🎤 no chat, com o reconhecimento de voz do Chrome
+  (Web Speech API, pt-BR): grátis, sem chave, texto aparecendo enquanto se
+  fala; o Chrome encerra após silêncio e o app religa até tocar de novo. O
+  texto fica na caixa para conferir antes de enviar (envio automático depois
+  de uma pausa como opção). O áudio passa pelo Google. Plano B: Whisper no PC
+  (large-v3-turbo cabe na RTX do autor; ~1 s por 10 s de fala).
+- **Instalador e atualização:** sai o passo do Remote Control e a pergunta da
+  pasta das sessões (agora escolhida no app); entra o serviço do chat. O aviso
+  de privacidade passa a cobrir o que se digita e fala no chat (vai para a
+  Anthropic) e a voz (passa pelo Google). O `make update` troca o Remote
+  Control pelo chat em quem já instalou; `make remote-control-on` religa o
+  Remote Control para quem quiser.
+- **Etapas:** (1) serviço do chat, pasta, chat de texto ao vivo, aprovações,
+  parar; (2) lista de sessões e retomada; (3) microfone; (4) instalador,
+  `make online`/`make update`, documentação, v2.0.0. Tudo feito (v2.0.0): o
+  serviço `scripts/chat.py` (fora do container, socket `chat.sock` na pasta
+  de dados), o lado do daemon (`serve/chat.rs`: confere os comandos, repassa,
+  devolve os eventos a todos os celulares e o chat até ali a quem chega
+  depois), o painel do app (metade de baixo em pé, à esquerda deitado), a
+  lista de conversas (🕘, com as últimas mensagens ao retomar), o microfone
+  (🎤) e as respostas em Markdown. Ficou de fora o envio automático depois
+  de uma pausa na fala: o texto sempre espera o ➤.
+- **Remote Control em quem já tinha:** o `make update` vindo da 1.x mantém o
+  Remote Control ligado (a unidade instalada é o que diz "ligado") e
+  acrescenta o chat, avisando que `make remote-control-off` o desliga.
+  Instalação nova não o instala.
+- **Teste feito (Claude Code 2.1.352):** com `--permission-prompts host
+  --permission-prompt-tool stdio`, cada pedido de permissão chega como
+  `control_request` `can_use_tool` (ferramenta, entrada, descrição, sugestões
+  de regra) e a resposta `allow`/`deny` volta pelo stdin (sem
+  `--permission-prompt-tool stdio`, o pedido é negado sozinho). Leituras
+  liberadas (como `ls`) não perguntam. As sessões ficam em
+  `~/.claude/projects/<pasta>/<id>.jsonl`, marcadas `sdk-cli`; as do Remote
+  Control, no mesmo lugar, marcadas `remote-control`. `--resume <id>` retoma
+  com a memória da conversa. Testado depois, com o serviço: interromper
+  (`control_request` `interrupt`) para a resposta e o chat segue; retomar
+  mostra o fim da conversa e o Claude lembra dela. Falta testar: retomar uma
+  sessão do Remote Control (aparece na lista como as outras); evitar retomar
+  uma que o Remote Control ainda tenha aberta.
 
 ## Decisões
 
 | Decisão | Por quê |
 | --- | --- |
-| Híbrida: chat pelo Remote Control | Chat, aprovações e notificações prontos e seguros; o projeto foca no que não existe (tela e desktop). |
+| Híbrida: chat pelo Remote Control (fases 1–6) | Chat, aprovações e notificações prontos e seguros; o projeto foca no que não existe (tela e desktop). |
+| Fase 7: chat no próprio app, direto com o Claude Code do PC; Remote Control opcional | Alternar entre a tela compartilhada e o app do Claude cansava; com o chat ao lado da tela, a voz e as aprovações no mesmo lugar, o app do Claude vira opcional. A segurança do chat passa a ser nossa (TOTP, pareamento, rejeições testadas). |
+| Chat pelo modo de integração (`stream-json`), não digitando num terminal (`tmux`) | Sem o Remote Control, o app mostra as respostas e as aprovações: eventos estruturados em vez de raspar a tela de um terminal. |
+| Voz pelo reconhecimento do Chrome primeiro, Whisper no PC depois se preciso | Grátis, sem chave, bom em português e quase sem código; o Whisper (privado, melhor pontuação) custa modelo e placa de vídeo. |
+| Serviço do chat no PC, fora do container | Só no PC estão as pastas e o `claude` logado; o daemon continua sendo a única porta do celular. |
+| Modos do chat só Ask e Auto | Um seletor pequeno no celular; "aceitar edições" ficava entre os dois sem ganho claro. |
+| O `make update` não desliga o Remote Control de quem já o usa | Tirar sem pedir quebraria o jeito de usar de quem atualiza (e pode ser a sessão que pediu a atualização); o aviso diz como desligar. |
+| Microfone: uma fala por vez, religando após a pausa | O modo contínuo do Chrome no Android repete palavras; uma fala por vez, religada pelo app, não. |
+| Markdown das respostas lido em dados e desenhado só com nós de texto | Nada de uma resposta vira HTML; links só para http(s). |
 | Rust | O compilador pega mais erros; um binário só, sem runtime. |
 | PWA em vez de app nativo | Sem Play Store nem build Android; o Chrome já dá zoom e instalação. |
 | MCP por stdio, dentro do container, alcançado por `docker exec` | O container ligado é a decisão de permitir controle remoto; desligado, nenhuma sessão tem mouse e teclado do PC, e o RC comum segue normal. `docker exec` em vez de HTTP: nenhuma porta aberta, nenhuma autenticação a mais. |

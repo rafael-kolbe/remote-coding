@@ -1,15 +1,16 @@
-# Claude Code's Remote Control in server mode: the phone (claude.ai/code or
-# the Claude app) opens new sessions on this PC, in the folder chosen at
-# install (`make service-install WORKDIR=…`).
+# Claude Code's Remote Control in server mode, optional: the phone
+# (claude.ai/code or the Claude app) opens new sessions on this PC, in the
+# folder chosen when it was switched on (`make remote-control-on WORKDIR=…`).
+# The app's own chat (remote-coding-chat.service) needs none of it.
 #
-# Started and stopped only with `make online` / `make offline`, never on its
-# own: no [Install] section, so it cannot be enabled at login (decided with
+# Started only by `make online` (or `make remote-control-on`) and stopped by
+# `make offline`, never on its own: no [Install] section, so it cannot be enabled at login (decided with
 # the user: nothing of this PC is reachable unless switched on). Restarted
 # if it fails (a network drop, an update), not when stopped on purpose;
 # stopped with the desktop session.
 #
-# Installed by `make service-install`, which fills in where `claude` is and
-# the folder.
+# Installed by `make remote-control-on` (removed by `make
+# remote-control-off`), which fills in where `claude` is and the folder.
 
 [Unit]
 Description=Claude Code Remote Control: new sessions from the phone

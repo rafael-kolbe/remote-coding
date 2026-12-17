@@ -1,9 +1,10 @@
 # CLAUDE.md
 
-Control this PC from a phone, hybrid approach: chat with Claude goes through
-Claude Code's Remote Control (not built here); this project gives Claude hands
-on the desktop (an MCP server: screen, mouse, keyboard, windows) and shows the
-screen on the phone (a PWA: live view, zoom, direct touch control). The PC does
+Control this PC from a phone: this project gives Claude hands on the desktop
+(an MCP server: screen, mouse, keyboard, windows), shows the screen on the
+phone (a PWA: live view, zoom, direct touch control) and, beside it, a chat
+by text or voice with Claude Code on the PC (a service on the host, reached
+through the daemon). Claude Code's Remote Control is optional. The PC does
 everything; the phone is only a remote control.
 
 - **Design and phases (in Portuguese):** `PLAN.md`. Source of truth; read the
@@ -27,7 +28,11 @@ checked from outside (version 1.0.0). Phase 5 (for other people:
 optional; the phone's watcher that reconnects it; the ready-made image)
 done: version 1.1.0, the first public one. Version 1.2.0: the `paste` tool
 and `make update`. Version 1.3.0: the phone shows what Claude does on the
-PC; the toolbar stands on the right when the phone lies down.
+PC; the toolbar stands on the right when the phone lies down. Phase 7
+(version 2.0.0) done: the chat in the app (any folder, live text, Markdown,
+permission requests, stop, the folder's conversations to continue, voice
+through Chrome's speech recognition); Remote Control optional and off by
+default.
 `README.md` is the GitHub front page: what it does, install, switch on.
 
 The hooks in `.claude/settings.json` run only when Claude Code is started in
@@ -70,6 +75,11 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | The private data directory (`700`/`600`, atomic writes) and the audit log | `crates/remote-coding/src/auth/store.rs`, `auth/audit.rs` |
 | Sign-in HTTP API and its cookies | `crates/remote-coding/src/serve/api.rs` |
 | PWA: the line that says what Claude does on the PC (from the MCP's tool calls) | `web/src/activity.ts` |
+| PWA: the chat with Claude Code, its state from the events (tested) and its panel, folder and conversation pickers and permission cards | `web/src/chat.ts`, `web/src/chat-view.ts` |
+| PWA: dictation into the chat (the browser's speech recognition, one utterance at a time) | `web/src/voice.ts` |
+| PWA: Claude's Markdown read into plain data (drawn with text nodes only, in `chat-view.ts`) | `web/src/markdown.ts` |
+| The daemon's side of the chat: the phones' commands checked and passed to the chat service, its events back to every phone (or one), the chat so far for a phone that comes late | `crates/remote-coding/src/serve/chat.rs` |
+| The chat service on the PC, outside the container: Claude Code in stream-json in the chosen folder, permission requests to the phone, the folder list (inside home, no hidden ones), a folder's conversations and their past (read from Claude Code's files) | `scripts/chat.py` (a unix socket `chat.sock` in the data directory), tested in `scripts/tests/test_chat.py` with `scripts/tests/fake_claude.py` |
 | PC-only admin socket between the CLI (and the MCP server, announcing tool calls) and the running daemon | `crates/remote-coding/src/admin.rs` |
 | Admin commands' output (QR codes, device list, TOTP setup) | `crates/remote-coding/src/commands.rs` |
 | PWA: sign-in API calls and messages | `web/src/auth.ts` |
@@ -77,7 +87,7 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | Cloudflare Access and tunnel setup guide (generic: any domain, cloudflared on `proxy_net`) | `docs/cloudflare-access.md` |
 | The domain's way in: the container on `proxy_net`, used only when `.env` exists | `docker-compose.domain.yml` (picked by the `Makefile`) |
 | The author's own route from the domain to the container (nginx server block) | `my-server/nginx/conf.d/13-remote.conf` (the parent repository) |
-| The on/off switch: the container, `claude remote-control` and the phone's watcher (systemd user units, never enabled at login) | `systemd/claude-remote-control.service`, `systemd/remote-coding-phone.service`; `make online` / `make offline` |
+| The on/off switch: the container, the chat service, the phone's watcher and, when switched on, `claude remote-control` (systemd user units, never enabled at login) | `systemd/remote-coding-chat.service`, `systemd/remote-coding-phone.service`, `systemd/claude-remote-control.service`; `make online` / `make offline`, `make remote-control-on` |
 | Deleting the desktop tools' screenshots Claude Code keeps on disk, older than 24 h (an enabled timer) | `systemd/claude-screenshot-cleanup.service`, `.timer`; `make cleanup-install` |
 | Guided install: checks, consent, steps with a way by hand | `scripts/setup.py` (`make install`), tested in `scripts/tests/test_setup.py` |
 | Updating a clone to the latest release, and telling when one is out | `scripts/update.py` (`make update`; the check in `make online`), tested in `scripts/tests/test_update.py` |
@@ -97,15 +107,16 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | Command | What it does |
 | --- | --- |
 | `make install` | The guided install for a new machine (safe to run again): checks, asks before each change, sets up everything up to the paired phone |
-| `make update` | To the latest release (a `vX.Y.Z` tag) and back on with it: units, cleanup, container, phone's watcher (Remote Control keeps running). Stops, changing nothing, on a clone edited by hand |
+| `make update` | To the latest release (a `vX.Y.Z` tag) and back on with it: units, cleanup, container, chat service, phone's watcher (Remote Control keeps running). Stops, changing nothing, on a clone edited by hand |
 | `make setup` | Once per clone: enables the git hooks in `.githooks/` |
 | `make up [BUILD=1]` / `make down` | Start the container with the release's image (downloaded once; built here if none is published), or with `BUILD=1` (or in `local.mk`) built from the current code / stop it: Claude Code sessions have the desktop tools only while it runs. Run from a terminal in the desktop session (it reads `DISPLAY`, `XAUTHORITY`) |
 | `make mcp-register` | Once per machine: registers the MCP server (user scope) as `docker exec` into the container |
 | `make totp-setup` / `make totp-confirm CODE=…` | Once: the TOTP secret for the authenticator app (QR), then activate it with a code from the app (`make totp-replace` for a new one) |
 | `make pair [NAME=…] [LOCAL=1]` | QR code that pairs one phone, valid for 2 minutes: through the domain, or through adb with `LOCAL=1` (each way pairs on its own) |
 | `make phone` (`make adb`) | Finds a paired phone through adb (on the network by mDNS when adb has none) and points its `localhost:8084` at the daemon's local socket |
-| `make online` / `make offline` | Switch on / off everything the phone reaches: the container (screen, desktop tools), Claude Code's Remote Control and the phone's watcher; `online` also tells when a newer release is out. Nothing starts at login. The domain also needs its tunnel (for the author, `make up-d` in `my-server`) |
-| `make service-install [WORKDIR=…]` / `make service-uninstall` / `make service-status` | Once: install the units `make online` starts (Remote Control opening sessions in `WORKDIR`, default `~`; the phone's watcher when adb is installed) / remove them / see them |
+| `make online` / `make offline` | Switch on / off everything the phone reaches: the container (screen, desktop tools), the chat service, the phone's watcher, and Claude Code's Remote Control when switched on; `online` also tells when a newer release is out. Nothing starts at login. The domain also needs its tunnel (for the author, `make up-d` in `my-server`) |
+| `make service-install` / `make service-uninstall` / `make service-status` | Once: install the units `make online` starts (the chat service; the phone's watcher when adb is installed) / remove them (Remote Control too) / see them |
+| `make remote-control-on [WORKDIR=…]` / `make remote-control-off` | Optional: Claude Code's Remote Control as well, opening new sessions in `WORKDIR` (default `~`), started now and by every `make online` / stopped and removed (`make remote-control-install` only installs it) |
 | `make cleanup-install` / `make cleanup-uninstall` | Switch on / remove the hourly deletion of the desktop tools' screenshots older than 24 hours (Claude Code keeps them in `~/.claude/projects/*/*/tool-results/`) |
 | `make devices` / `make revoke ID=…` | Paired phones / unpair one, dropping its connections at once |
 | `make control-off` / `make control-on` | Viewing only from the phone / control allowed again (starts on) |

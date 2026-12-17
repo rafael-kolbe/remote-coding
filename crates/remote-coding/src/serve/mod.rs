@@ -13,7 +13,8 @@
 //! [`api`]); [`guard`] keeps web pages on the PC and other origins from
 //! reaching it at all. A connection ends when its session is revoked,
 //! signed out or expires; direct control can be switched off on the PC
-//! while viewing goes on.
+//! while viewing goes on. The same WebSocket carries the chat with Claude
+//! Code on the PC (see [`chat`]), which counts as control.
 //!
 //! The phone comes in one of two ways (an [`Entrance`] each): through the
 //! domain (Cloudflare Access, the tunnel, nginx, then TCP on the Docker
@@ -22,6 +23,7 @@
 //! nothing on the network can reach.
 
 mod api;
+pub(crate) mod chat;
 mod control;
 mod guard;
 mod pacer;
@@ -49,10 +51,10 @@ use axum::{
 use desktop::{Frame, ImageFormat, InputSink, ScaledView, ScreenSource, Size};
 use futures_util::{SinkExt as _, StreamExt as _, stream::SplitSink};
 use protocol::{
-    ClaudeActivity, ClientMessage, EndReason, MAX_TEXT_CHARS, ServerMessage, Way, WayIn,
+    ChatEvent, ClaudeActivity, ClientMessage, EndReason, MAX_TEXT_CHARS, ServerMessage, Way, WayIn,
 };
 use serde_json::json;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tower_http::services::ServeDir;
 
 use crate::auth::{
@@ -60,6 +62,7 @@ use crate::auth::{
     access::{AccessConfig, HttpKeys, Verifier},
 };
 
+use chat::ChatHub;
 pub(crate) use guard::{AllowedHosts, Gate};
 use pacer::Pacer;
 
@@ -79,6 +82,8 @@ pub(crate) struct Desktop {
 pub(crate) struct AppState {
     desktop: Desktop,
     auth: Arc<Auth>,
+    /// The chat with Claude Code on the PC.
+    chat: Arc<ChatHub>,
     /// The other way into the PC, offered by the PWA.
     other_way: Option<WayIn>,
 }
@@ -113,12 +118,13 @@ impl StreamConfig {
     }
 }
 
-/// Builds the routes of one way in: `/ws` for the stream, `/api/` for
+/// Builds the routes of one way in: `/ws` for the stream and the chat, `/api/` for
 /// signing in, the PWA's files from `web_dir` for everything else, with a
 /// [`cache_policy`], all behind the [`guard`] with `gate`.
 pub(crate) fn router(
     desktop: Desktop,
     auth: Arc<Auth>,
+    chat: Arc<ChatHub>,
     web_dir: PathBuf,
     gate: Gate,
     other_way: Option<WayIn>,
@@ -132,6 +138,7 @@ pub(crate) fn router(
         .with_state(AppState {
             desktop,
             auth,
+            chat,
             other_way,
         })
         .fallback_service(ServeDir::new(web_dir))
@@ -305,7 +312,18 @@ pub(crate) fn start(options: Options) -> Result<(), Box<dyn std::error::Error>> 
         .block_on(async move {
             let admin = crate::admin::bind(&dir)?;
             tokio::spawn(crate::admin::serve(admin, Arc::clone(&auth), urls.clone()));
-            run(desktop, auth, &dir, &entrances, &urls, &options.web_dir).await
+            let (chat, link) = ChatHub::new(dir.file(chat::SOCKET));
+            tokio::spawn(link.run());
+            run(
+                desktop,
+                auth,
+                chat,
+                &dir,
+                &entrances,
+                &urls,
+                &options.web_dir,
+            )
+            .await
         })?;
     Ok(())
 }
@@ -318,6 +336,7 @@ pub(crate) fn start(options: Options) -> Result<(), Box<dyn std::error::Error>> 
 async fn run(
     desktop: Desktop,
     auth: Arc<Auth>,
+    chat: Arc<ChatHub>,
     dir: &DataDir,
     entrances: &[Entrance],
     urls: &PairUrls,
@@ -329,6 +348,7 @@ async fn run(
             router(
                 desktop.clone(),
                 Arc::clone(&auth),
+                Arc::clone(&chat),
                 web_dir.to_owned(),
                 gate,
                 other_way,
@@ -442,9 +462,47 @@ const KEEPALIVE: Duration = if cfg!(test) {
 /// How long the last notice of an ended session may take to go out.
 const FAREWELL: Duration = Duration::from_secs(2);
 
+/// Sends chat events to the phone, awaited: a chat missing events would
+/// read wrong.
+async fn replay_chat(notices: &mpsc::Sender<ServerMessage>, events: Vec<ChatEvent>) {
+    for event in events {
+        let _ = notices.send(ServerMessage::Chat { event }).await;
+    }
+}
+
+/// Passes on one event from the chat hub, if it is for every phone or this
+/// one; `false` once the hub is gone.
+async fn pass_on_chat(
+    chat: &ChatHub,
+    me: u64,
+    notices: &mpsc::Sender<ServerMessage>,
+    events: &mut broadcast::Receiver<chat::Routed>,
+    routed: Result<chat::Routed, broadcast::error::RecvError>,
+) -> bool {
+    match routed {
+        Ok(routed) if routed.to.is_none_or(|to| to == me) => {
+            replay_chat(notices, vec![routed.event]).await;
+        }
+        Ok(_) => {}
+        // Too far behind: the whole chat again, from its start.
+        Err(broadcast::error::RecvError::Lagged(_)) => {
+            let (so_far, newer) = chat.subscribe();
+            *events = newer;
+            replay_chat(notices, so_far).await;
+        }
+        Err(broadcast::error::RecvError::Closed) => return false,
+    }
+    true
+}
+
 /// One phone, from connect to disconnect.
 async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
-    let AppState { desktop, auth, .. } = state;
+    let AppState {
+        desktop,
+        auth,
+        chat,
+        ..
+    } = state;
     let device = session.device.as_str().to_owned();
     let mut live = auth.connect(&session);
     let mut control = auth.control();
@@ -454,6 +512,8 @@ async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
     let _ = notices.try_send(ServerMessage::Control {
         allowed: *control.borrow_and_update(),
     });
+    let me = chat.connection_id();
+    let (chat_so_far, mut chat_events) = chat.subscribe();
     let mut activity = auth.activity();
     // A call that ended before this phone came is old news; one running is not.
     pass_on_activity(&notices, &mut activity, true);
@@ -463,6 +523,8 @@ async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
         config_rx,
         notices_rx,
     ));
+    // Now that the frame task drains the notices.
+    replay_chat(&notices, chat_so_far).await;
     auth.audit()
         .record("connected", json!({ "device": device }));
     let expiry = tokio::time::sleep(Duration::from_secs(
@@ -494,6 +556,13 @@ async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
                 }
                 continue;
             }
+            routed = chat_events.recv() => {
+                if pass_on_chat(&chat, me, &notices, &mut chat_events, routed).await {
+                    continue;
+                }
+                // The hub lives as long as the daemon.
+                break None;
+            }
             changed = activity.changed() => {
                 if changed.is_ok() {
                     pass_on_activity(&notices, &mut activity, false);
@@ -507,28 +576,16 @@ async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
             // Pings are answered by axum; binary from the phone means nothing.
             Some(Ok(_)) => continue,
         };
-        let outcome = match serde_json::from_str::<ClientMessage>(&text) {
-            Err(error) => Err(format!("unreadable message: {error}")),
-            Ok(ClientMessage::Configure {
-                max_width,
-                max_height,
-                quality,
-            }) => {
-                config_tx.send_replace(StreamConfig::from_request(max_width, max_height, quality));
-                Ok(())
-            }
-            Ok(_) if !*control.borrow() => {
-                Err("direct control is switched off on the PC; viewing only".to_owned())
-            }
-            Ok(input) => {
-                if let Some(mut event) = control::describe(&input) {
-                    event["device"] = json!(device);
-                    auth.audit().record("input", event);
-                }
-                // Awaited before the next message, so input keeps its order.
-                apply_input(&desktop, &mut held, input).await
-            }
+        let phone = Phone {
+            desktop: &desktop,
+            auth: &auth,
+            chat: &chat,
+            me,
+            device: &device,
+            config: &config_tx,
         };
+        let allowed = *control.borrow();
+        let outcome = phone.act(&text, allowed, &mut held).await;
         if let Err(error) = outcome {
             let _ = notices.try_send(ServerMessage::Error { message: error });
         }
@@ -546,6 +603,52 @@ async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
     }
     auth.audit()
         .record("disconnected", json!({ "device": device, "reason": ended }));
+}
+
+/// What one phone's connection acts with.
+struct Phone<'a> {
+    desktop: &'a Desktop,
+    auth: &'a Auth,
+    chat: &'a ChatHub,
+    /// This connection, to the chat hub.
+    me: u64,
+    device: &'a str,
+    config: &'a watch::Sender<StreamConfig>,
+}
+
+impl Phone<'_> {
+    /// Acts on one message from the phone; `allowed` is the control switch.
+    async fn act(&self, text: &str, allowed: bool, held: &mut control::Held) -> Result<(), String> {
+        match serde_json::from_str::<ClientMessage>(text) {
+            Err(error) => Err(format!("unreadable message: {error}")),
+            Ok(ClientMessage::Configure {
+                max_width,
+                max_height,
+                quality,
+            }) => {
+                self.config
+                    .send_replace(StreamConfig::from_request(max_width, max_height, quality));
+                Ok(())
+            }
+            Ok(_) if !allowed => {
+                Err("direct control is switched off on the PC; viewing only".to_owned())
+            }
+            Ok(ClientMessage::Chat { command }) => {
+                let mut event = chat::describe(&command);
+                event["device"] = json!(self.device);
+                self.auth.audit().record("chat", event);
+                self.chat.send(self.me, command)
+            }
+            Ok(input) => {
+                if let Some(mut event) = control::describe(&input) {
+                    event["device"] = json!(self.device);
+                    self.auth.audit().record("input", event);
+                }
+                // Awaited before the next message, so input keeps its order.
+                apply_input(self.desktop, held, input).await
+            }
+        }
+    }
 }
 
 /// Acts on one input message from the phone, keeping track of the buttons
@@ -682,10 +785,16 @@ async fn stream_frames(
                 pacer.wake();
             }
             Some(notice) = notices.recv() => {
-                let last = matches!(notice, ServerMessage::Ended { .. });
-                if send_json(&mut sender, &notice).await.is_err() || last {
-                    let _ = sender.close().await;
-                    return;
+                // Every notice waiting, not one per capture: a chat answer
+                // arrives in many small pieces.
+                let mut next = Some(notice);
+                while let Some(notice) = next {
+                    let last = matches!(notice, ServerMessage::Ended { .. });
+                    if send_json(&mut sender, &notice).await.is_err() || last {
+                        let _ = sender.close().await;
+                        return;
+                    }
+                    next = notices.try_recv().ok();
                 }
             }
         }

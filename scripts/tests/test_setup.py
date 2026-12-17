@@ -393,7 +393,7 @@ class MainTest(unittest.TestCase):
         system.responses[("docker", "exec")] = (0, "id  name\nabc phone\n")
         system.responses[("adb", "devices")] = (0, "List of devices attached\nUSB1\tdevice\n")
         system.responses[("adb", "-s")] = (0, "UsbFfs tcp:8084 localfilesystem:/x\n")
-        system.files[setup.REMOTE_CONTROL_UNIT] = "WorkingDirectory=/home/me\n"
+        system.files[setup.CHAT_UNIT] = "ExecStart=chat.py serve\n"
         system.files[setup.DATA_DIR / "totp.json"] = "{}"
         return system
 
@@ -447,6 +447,26 @@ class MainTest(unittest.TestCase):
         system.answers = [False, False]
         self.assertEqual(setup.main(system), 1)
         self.assertNotIn(("make", "mcp-register"), system.ran)
+
+    def test_the_chat_service_is_installed_after_its_notice_without_remote_control(self):
+        system = self.done_machine()
+        del system.files[setup.CHAT_UNIT]
+        original = system.interactive
+
+        def installs(*command):
+            if command == ("make", "service-install"):
+                system.files[setup.CHAT_UNIT] = "ExecStart=chat.py serve\n"
+            return original(*command)
+
+        system.interactive = installs
+        system.choices = [0]
+        # Install the services: yes; switch on now: no.
+        system.answers = [True, False]
+        self.assertEqual(setup.main(system), 0)
+        self.assertIn(("make", "service-install"), system.ran)
+        self.assertFalse([command for command in system.ran if "remote-control" in " ".join(command)])
+        self.assertIn("o áudio passa pelo Google", system.output())
+        self.assertIn("make remote-control-on", system.output(), "Remote Control is offered, not installed")
 
     def test_iphone_skips_the_local_way_and_points_to_the_domain(self):
         system = self.done_machine()
