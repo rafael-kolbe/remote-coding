@@ -1,0 +1,14 @@
+# Runs claude-screenshot-cleanup.service every hour, and at the next start
+# when the PC was off at the time (Persistent). Unlike the on/off units this
+# one is enabled: it only deletes old files, and is needed whether or not
+# remote control is on.
+
+[Unit]
+Description=Hourly cleanup of Claude Code desktop screenshots older than 24 hours
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

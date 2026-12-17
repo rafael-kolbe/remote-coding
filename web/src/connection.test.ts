@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { Connection, type Handlers, type SocketLike, type Status } from "./connection";
+import {
+  Connection,
+  HELP_AFTER_MS,
+  isLocal,
+  LOCAL_HELP,
+  statusText,
+  type Handlers,
+  type SocketLike,
+  type Status,
+} from "./connection";
 
 class FakeSocket implements SocketLike {
   binaryType: BinaryType = "arraybuffer";
@@ -86,5 +95,37 @@ describe("Connection", () => {
     connection.stop();
     expect(sockets[0]!.readyState).toBe(3);
     expect(delays).toEqual([]);
+  });
+});
+
+describe("statusText", () => {
+  it("says nothing while connected, whatever the way", () => {
+    expect(statusText("open", true, 0)).toBe("");
+    expect(statusText("open", false, 0)).toBe("");
+  });
+
+  it("keeps the short words through the domain, however long the drop", () => {
+    expect(statusText("closed", false, HELP_AFTER_MS * 10)).toBe("desconectado");
+    expect(statusText("connecting", false, HELP_AFTER_MS * 10)).toBe("conectando…");
+  });
+
+  it("through adb, says the PC is looking for the phone during the first minute", () => {
+    expect(statusText("closed", true, 1000)).toContain("procurando o celular");
+    expect(statusText("connecting", true, 1000)).toBe("conectando…");
+  });
+
+  it("through adb, tells what to check on the phone once the minute is over", () => {
+    expect(statusText("closed", true, HELP_AFTER_MS)).toBe(LOCAL_HELP);
+    expect(statusText("connecting", true, HELP_AFTER_MS + 1)).toBe(LOCAL_HELP);
+    expect(LOCAL_HELP).toContain("Wi-Fi");
+    expect(LOCAL_HELP).toContain("Depuração sem fio");
+  });
+});
+
+describe("isLocal", () => {
+  it("is the phone's own localhost, which adb reverse serves", () => {
+    expect(isLocal("localhost")).toBe(true);
+    expect(isLocal("127.0.0.1")).toBe(true);
+    expect(isLocal("remote.example.com")).toBe(false);
   });
 });

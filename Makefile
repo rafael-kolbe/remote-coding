@@ -6,13 +6,18 @@
 
 SHELL := /bin/bash
 
+# This machine's own settings, not in git: BUILD=1 for development (`make up`
+# then builds the current code instead of using the release's image).
+-include local.mk
+
 # rustup installs cargo in ~/.cargo/bin; make sure recipes find it even from a
 # shell that has not loaded ~/.cargo/env.
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: help setup up down online offline mcp-register adb service-install service-uninstall service-status pair devices revoke control-on control-off totp-setup totp-replace totp-confirm audit web check check-rust check-web check-scripts check-skipped-tests test-x11 fmt docs stale-comments
+.PHONY: help install phone cleanup-install cleanup-uninstall setup up down online offline mcp-register adb service-install service-uninstall service-status pair devices revoke control-on control-off totp-setup totp-replace totp-confirm audit web check check-rust check-web check-scripts check-skipped-tests test-x11 fmt docs stale-comments
 
 help:
+	@echo "  make install         guided install: checks this PC, asks before each change, pairs the phone"
 	@echo "  make setup           once per clone: use the git hooks in .githooks/"
 	@echo "  make up              build and start the container: Claude Code sessions get the desktop tools"
 	@echo "  make down            stop it: the desktop tools go away"
@@ -21,10 +26,11 @@ help:
 	@echo "  make totp-confirm CODE=123456   activate it with a code from the app"
 	@echo "  make pair [NAME=pixel]   QR code that pairs one phone through the domain (2 minutes)"
 	@echo "  make pair LOCAL=1    the same, through adb (http://localhost:8084 on the phone)"
-	@echo "  make adb             point the phone's localhost:8084 at this PC (adb connected first)"
+	@echo "  make phone           find the phone (adb) and point its localhost:8084 at this PC"
 	@echo "  make online          switch on: the container and Claude Code's Remote Control"
 	@echo "  make offline         switch off both: nothing of this PC answers the phone"
-	@echo "  make service-install once: the Remote Control unit that make online starts"
+	@echo "  make service-install once: the units make online starts [WORKDIR=folder for new sessions]"
+	@echo "  make cleanup-install delete the desktop tools' screenshots older than 24 h, hourly"
 	@echo "  make devices         paired phones; make revoke ID=<id> unpairs one and drops it"
 	@echo "  make control-off     viewing only from the phone; make control-on to allow control"
 	@echo "  make audit           the last entries of the audit log"
@@ -36,6 +42,11 @@ help:
 	@echo "  make stale-comments  comments whose code changed without them"
 	@echo "                       (BASE=origin/main for a branch, STAGED=1 for the next commit)"
 
+# The guided install for a new machine, safe to run again: it checks the
+# system first, changes nothing without asking, and ends with the phone paired.
+install:
+	@python3 scripts/setup.py
+
 # The pre-commit hook prints the comments to review on every commit made by
 # hand; Claude's commits get the same list from .claude/settings.json.
 setup:
@@ -44,56 +55,120 @@ setup:
 # docker-compose.yml takes the host's display, X cookie and user from here:
 # they belong to the desktop session, so run these from a terminal in it.
 XAUTH := $(or $(XAUTHORITY),$(HOME)/.Xauthority)
+
+# Application folders some systems lack (no flatpak, no snap): the container
+# gets an empty directory in their place, so Docker never creates them on
+# the host as root.
+NONE_DIR := $(HOME)/.cache/remote-coding/none
+or_none = $(if $(wildcard $(1)),$(1),$(NONE_DIR))
+
+# The domain's way in exists only with .env (docs/cloudflare-access.md);
+# without it, only adb, and no proxy network.
+DOMAIN := $(wildcard .env)
+COMPOSE_FILES := -f docker-compose.yml $(if $(DOMAIN),-f docker-compose.domain.yml)
+
 COMPOSE := HOST_UID=$(shell id -u) HOST_GID=$(shell id -g) \
 	XAUTH_DIR=$(patsubst %/,%,$(dir $(XAUTH))) XAUTH_FILE=$(notdir $(XAUTH)) \
-	docker compose
+	FLATPAK_USER_DIR=$(call or_none,$(HOME)/.local/share/flatpak) \
+	SNAP_DESKTOP_DIR=$(call or_none,/var/lib/snapd/desktop) \
+	USER_APPS_DIR=$(call or_none,$(HOME)/.local/share/applications) \
+	docker compose $(COMPOSE_FILES)
 
 # The data directory: pairings, sessions and secrets. Created private if
 # missing; an existing one is left as it is (the daemon refuses one others
 # can read, rather than this quietly fixing it).
 DATA_DIR := $(HOME)/.local/share/remote-coding
 
-# Rebuilds every time, so the container always runs the current code.
+# The image: by default the ready-made one of the checked-out version
+# (.github/workflows/image.yml publishes one per release), downloaded once,
+# since a version's image never changes. BUILD=1 builds the current code here
+# every time instead (for development: put it in local.mk). With no image
+# published for this version, or no network, it builds here too.
+VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' crates/remote-coding/Cargo.toml | head -n 1)
+IMAGE_REPO ?= ghcr.io/rafael-kolbe/remote-coding
+RELEASE_IMAGE := $(IMAGE_REPO):$(VERSION)
+LOCAL_IMAGE := remote-coding:local
+
 up:
-	@[ -d "$(DATA_DIR)" ] || mkdir -m 700 "$(DATA_DIR)"
-	@docker network inspect proxy_net >/dev/null 2>&1 || docker network create proxy_net >/dev/null
-	$(COMPOSE) up -d --build
+	@[ -d "$(DATA_DIR)" ] || mkdir -p -m 700 "$(DATA_DIR)"
+	@mkdir -p "$(NONE_DIR)"
+	$(if $(DOMAIN),@docker network inspect proxy_net >/dev/null 2>&1 || docker network create proxy_net >/dev/null)
+ifeq ($(BUILD),)
+	@if docker image inspect $(RELEASE_IMAGE) >/dev/null 2>&1 || docker pull $(RELEASE_IMAGE); then \
+		REMOTE_CODING_IMAGE=$(RELEASE_IMAGE) $(COMPOSE) up -d --no-build; \
+	else \
+		echo "No ready-made image for $(VERSION): building it here (a few minutes)."; \
+		REMOTE_CODING_IMAGE=$(LOCAL_IMAGE) $(COMPOSE) up -d --build; \
+	fi
+else
+	REMOTE_CODING_IMAGE=$(LOCAL_IMAGE) $(COMPOSE) up -d --build
+endif
 
 # The local way in: the phone's localhost:8084 becomes the daemon's socket
-# in the data directory (the phone connected to adb first, wireless or USB).
-adb:
-	adb reverse tcp:8084 localfilesystem:$(DATA_DIR)/local.sock
+# in the data directory. Finds a paired phone on the network (wireless
+# debugging) when adb has none; while online, the watcher does it on its own.
+phone:
+	@python3 scripts/phone.py connect
+
+adb: phone
 
 # The switch, by hand only (decided with the user): `online` makes this PC
 # reachable from the phone (the screen and the desktop tools in the
 # container, Claude Code's Remote Control); `offline` takes both away. The
-# domain also needs my-server's proxy, switched on and off on its own.
+# domain, when set up, also needs its reverse proxy, switched on its own.
 REMOTE_CONTROL := claude-remote-control.service
+# Keeps the phone connected through adb while online (scripts/phone.py).
+PHONE_WATCH := remote-coding-phone.service
 UNIT_DIR := $(HOME)/.config/systemd/user
 
 online: up
 	@[ -f "$(UNIT_DIR)/$(REMOTE_CONTROL)" ] || { echo "run make service-install once first"; exit 1; }
 	systemctl --user start $(REMOTE_CONTROL)
+	@if [ -f "$(UNIT_DIR)/$(PHONE_WATCH)" ]; then systemctl --user start $(PHONE_WATCH); fi
 
 offline:
-	-systemctl --user stop $(REMOTE_CONTROL)
+	-systemctl --user stop $(PHONE_WATCH) $(REMOTE_CONTROL)
 	$(COMPOSE) down
 
-# The Remote Control unit, with `claude`'s path filled in. Installed, never
-# enabled: only `make online` starts it.
+# The units, with paths filled in. Installed, never enabled: only
+# `make online` starts them. WORKDIR is where Remote Control opens new
+# sessions; the phone's watcher only when adb is installed.
+WORKDIR ?= $(HOME)
 service-install:
 	@CLAUDE=$$(command -v claude) || { echo "claude is not on PATH"; exit 1; }; \
+	WORKDIR=$$(realpath -e "$(WORKDIR)") || { echo "WORKDIR $(WORKDIR) does not exist"; exit 1; }; \
 	mkdir -p "$(UNIT_DIR)"; \
-	sed -e "s|@CLAUDE@|$$CLAUDE|g" "systemd/$(REMOTE_CONTROL)" > "$(UNIT_DIR)/$(REMOTE_CONTROL)"
+	sed -e "s|@CLAUDE@|$$CLAUDE|g" -e "s|@WORKDIR@|$$WORKDIR|g" \
+		"systemd/$(REMOTE_CONTROL)" > "$(UNIT_DIR)/$(REMOTE_CONTROL)"; \
+	if ADB=$$(command -v adb); then \
+		sed -e "s|@PYTHON@|$$(command -v python3)|g" -e "s|@ADB@|$$ADB|g" \
+			-e "s|@SCRIPT@|$(CURDIR)/scripts/phone.py|g" \
+			"systemd/$(PHONE_WATCH)" > "$(UNIT_DIR)/$(PHONE_WATCH)"; \
+	fi
 	systemctl --user daemon-reload
 
 service-uninstall:
-	-systemctl --user stop $(REMOTE_CONTROL)
-	cd "$(UNIT_DIR)" && rm -f $(REMOTE_CONTROL)
+	-systemctl --user stop $(PHONE_WATCH) $(REMOTE_CONTROL)
+	cd "$(UNIT_DIR)" && rm -f $(REMOTE_CONTROL) $(PHONE_WATCH)
+	systemctl --user daemon-reload
+
+# The hourly deletion of the desktop tools' screenshots older than 24 hours,
+# which Claude Code keeps on disk (systemd/claude-screenshot-cleanup.*).
+# Enabled, unlike the on/off units: it only deletes old files.
+CLEANUP := claude-screenshot-cleanup
+cleanup-install:
+	mkdir -p "$(UNIT_DIR)"
+	cp systemd/$(CLEANUP).service systemd/$(CLEANUP).timer "$(UNIT_DIR)/"
+	systemctl --user daemon-reload
+	systemctl --user enable --now $(CLEANUP).timer
+
+cleanup-uninstall:
+	-systemctl --user disable --now $(CLEANUP).timer
+	cd "$(UNIT_DIR)" && rm -f $(CLEANUP).service $(CLEANUP).timer
 	systemctl --user daemon-reload
 
 service-status:
-	-systemctl --user --no-pager status $(REMOTE_CONTROL)
+	-systemctl --user --no-pager status $(REMOTE_CONTROL) $(PHONE_WATCH)
 
 # Administration runs inside the container, against the running daemon.
 # A terminal when there is one (so a QR code lines up), plain pipes otherwise.

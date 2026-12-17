@@ -24,6 +24,31 @@ export interface SocketLike {
   close(): void;
 }
 
+/** After this long without the PC, the local way tells what to check on the
+ * phone: the PC's watcher (scripts/phone.py) gets the same minute to find the
+ * phone again on its own first. */
+export const HELP_AFTER_MS = 60_000;
+
+/** What to check on the phone when the local way (adb) stays down: there,
+ * the phone's Wi-Fi and its wireless debugging decide the link. */
+export const LOCAL_HELP =
+  "Sem conexão com o PC. Deixe o celular no mesmo Wi-Fi do PC, com a Depuração sem fio ligada " +
+  "(Opções do desenvolvedor): o PC reconecta sozinho quando encontrar o celular.";
+
+/** Whether this page came in the local way: `adb reverse` serves it on the
+ * phone's own localhost. */
+export function isLocal(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "127.0.0.1";
+}
+
+/** The status line, given how long the link has been down (0 while it is up). */
+export function statusText(status: Status, local: boolean, downForMs: number): string {
+  if (status === "open") return "";
+  if (local && downForMs >= HELP_AFTER_MS) return LOCAL_HELP;
+  if (local && status === "closed") return "desconectado: o PC está procurando o celular…";
+  return status === "connecting" ? "conectando…" : "desconectado";
+}
+
 const OPEN = 1;
 const FIRST_RETRY_MS = 500;
 const LAST_RETRY_MS = 5000;

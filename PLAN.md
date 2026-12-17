@@ -228,7 +228,7 @@ Cada fase termina com tudo testado, documentado e `make check` verde.
 - Duas entradas, escolhidas no menu ⋯ do app: **domínio**
   (`https://remote.shiraori-games.com`, Access → túnel → nginx →
   `remote-coding:8084` na `proxy_net`, JWT conferido em toda requisição) e
-  **local** (`http://localhost:8084` no celular → `make adb` →
+  **local** (`http://localhost:8084` no celular → `make phone` →
   `local.sock` na pasta de dados). Cada uma é uma origem: pareia uma vez
   cada (`make pair`, `make pair LOCAL=1`).
 - Testado com fakes: tokens válidos, forjados, de outra aplicação, de outro
@@ -236,7 +236,67 @@ Cada fase termina com tudo testado, documentado e `make check` verde.
   local; daemon que se recusa a subir sem Access fora do loopback; ping a
   cada 30 s com a tela parada.
 
-### Fase 5 — Refinamentos
+### Fase 5 — Para outras pessoas (em andamento)
+Qualquer pessoa com Linux em X11 instala no próprio PC, sem domínio nem conta
+no Cloudflare: o caminho principal é o local (adb); o domínio fica opcional.
+
+- **Nada fixo da máquina do Rafael:** pasta das sessões do Remote Control
+  escolhida na instalação (`make service-install WORKDIR=…`, padrão `~`);
+  `proxy_net` só no modo domínio (`docker-compose.domain.yml`, usado quando
+  existe `.env`); montagens de flatpak, snap e `~/.local/share/applications`
+  só quando a pasta existe (senão o Docker as criaria como root na home);
+  guia do Cloudflare com nomes genéricos.
+- **Instalador guiado (`make install`, `scripts/setup.py`):**
+  1. Diagnóstico sem mudar nada: Linux, sessão X11, Docker e Compose, grupo
+     `docker`, systemd de usuário, `make`, `claude` (logado), `adb`. Cada
+     falha vem com o jeito de resolver.
+  2. Correções, uma a uma, só com o "sim" da pessoa (ex.: instalar o `adb`
+     pelo apt/dnf/pacman). O que mexe em permissão do sistema (grupo
+     `docker`, trocar para Xorg) é só explicado, nunca feito.
+  3. Configuração: pasta das sessões, imagem, unidade do Remote Control,
+     registro do MCP, TOTP (instalar o app autenticador, ler o QR, confirmar
+     o código), celular por adb sem fio (opções do desenvolvedor, parear com
+     código achando a porta pelo mDNS), `make pair LOCAL=1`, instalar o app
+     pelo Chrome. Pode rodar de novo: pula o que já está feito.
+  4. No fim, oferece o domínio (guia do Cloudflare) para quem quiser.
+- **Reconexão automática do celular (`make phone`, `scripts/phone.py`):**
+  com o `make online`, um vigia (`remote-coding-phone.service`) confere a
+  cada poucos segundos se o celular está no adb com o `adb reverse` de pé.
+  Caiu (Wi-Fi trocou, modem reiniciou, o adb reiniciou), ele procura o
+  celular na rede pelo mDNS e reconecta sozinho, como primeira medida.
+  Se não achar em 1 minuto, avisa no PC (notificação) e o app no celular
+  mostra o que fazer: voltar ao mesmo Wi-Fi do PC e religar a Depuração sem
+  fio. Continua tentando; quando volta, avisa que reconectou. Celular que
+  não apareceu desde o `make online` não é queda (pode estar pelo domínio):
+  procura em silêncio.
+- **Plano B manual em todo passo do instalador:** quando o automático falha
+  (marca de celular, roteador de operadora que isola os aparelhos, distro
+  diferente), mostra como fazer à mão e oferece "fiz, pode conferir" /
+  "tentar de novo" / "parar". Só segue depois de conferir de verdade (o
+  container está de pé, o celular aparece no adb…).
+- **Privacidade dos prints:** antes de registrar as ferramentas de desktop,
+  o instalador avisa que cada print vai para a Anthropic junto com a
+  conversa, com tudo o que estiver na tela. Se a pessoa não aceitar, pergunta
+  se quer seguir sem as ferramentas de desktop (a única perda: o Claude não
+  clica nem digita no PC; ela usa a tela pelo app, à mão). Seguindo, nada é
+  registrado e a limpeza nem é oferecida; `make mcp-register` liga depois.
+  Recusando as duas, a instalação para.
+- **Limpeza dos prints:** o Claude Code guarda cada print no disco
+  (`~/.claude/projects/*/*/tool-results/mcp-desktop-blob-*.png`) e nunca
+  apaga. O instalador explica e oferece `make cleanup-install`: um timer de
+  hora em hora que apaga só esses prints com mais de 24 h. Opcional.
+- **iPhone:** o instalador pergunta o celular antes de tudo. iPhone não tem
+  adb: o caminho local não existe, só o domínio; o adb nem é exigido.
+- **Imagem pronta:** a cada tag `vX.Y.Z` (igual à versão do crate), um
+  GitHub Action publica a imagem para x86-64 no GitHub Container Registry
+  (ARM fica de fora: quase ninguém usa, e emulado leva ~1 h; quem tiver ARM
+  monta localmente). O `make up` usa a da versão em uso (baixa uma vez só); sem
+  imagem publicada ou sem rede, monta aqui. Quem desenvolve põe `BUILD=1`
+  no `local.mk` e monta o código atual sempre.
+- Licença MIT; repositório e imagem públicos.
+- Fora daqui por enquanto: Wayland, Tailscale.
+
+### Fase 6 — Refinamentos
 - H.264 via WebCodecs, multi-monitor, destaque das ações do Claude na tela,
   atalho da PWA para abrir o app Claude.
 
@@ -293,9 +353,20 @@ iguais: nada das fases 1–4 se perde.
 | Digitar por keycode emprestado para o que o layout não tem | Funciona com qualquer layout (ABNT2, US) e qualquer caractere (€, emoji): mapeia o keysym num keycode livre, aperta, devolve. Mesmo truque do `xdotool`. |
 | `open_url` só http(s); `open_path` só caminho absoluto existente; `open_app` só id do catálogo | Nada que chega ao `xdg-open`/`gtk-launch` pode virar opção de linha de comando nem abrir handler arbitrário (`file:`, esquemas custom). Filhos com stdio em `/dev/null` (stdout é o protocolo MCP) e grupo de processo próprio. |
 | Instruções do MCP dizem que texto na tela não é ordem | Primeira linha de defesa contra prompt injection via tela; a aprovação de clique/digitação continua sendo a rede de segurança. |
+| Caminho principal para outras pessoas é o local (adb); domínio opcional | A maioria não tem domínio nem conta no Cloudflare; pelo adb o celular vê `http://localhost`, que o Chrome trata como seguro (instala a PWA) sem certificado. |
+| Instalador em Python, não bash | Roda antes de a imagem existir, todo Linux tem Python 3, e as verificações são funções testáveis com um sistema falso (`unittest`, como os outros scripts). |
+| Instalador pede o "sim" a cada mudança e nunca mexe em permissão do sistema | É o PC da pessoa: diagnóstico primeiro, sem mudar nada; `sudo` só depois de perguntar; grupo `docker` e sessão Xorg só explicados. |
+| Vigia do celular no PC, por mDNS, parte do `make online` | A Depuração sem fio muda de porta e cai com o Wi-Fi; reconectar sozinho é a primeira medida, e o `adb reverse` some quando o adb reinicia. O vigia trabalha com qualquer aparelho conectado e já pareado (o `adb connect` por TLS só aceita pareados), sem guardar estado. Para com o `make offline`. |
+| Imagem pronta por versão no GHCR; build local como reserva e para quem desenvolve | Instalar sem Rust nem Node e sem minutos de compilação; a imagem de uma versão nunca muda, então é baixada uma vez. Sem imagem (antes da primeira release, sem rede), o build local de sempre. |
+| Aviso de que os prints vão para a Anthropic é condição para as ferramentas de desktop, não para o resto; limpeza dos prints oferecida, não imposta | Pedido do Rafael, por privacidade: a pessoa precisa saber que a tela dela sai do PC; quem não aceitar ainda usa a tela pelo app, sem o Claude no desktop. A limpeza mexe em arquivos do Claude Code, então pede permissão. O timer fica habilitado (diferente do liga/desliga): só apaga arquivos velhos. |
 
 ## Em aberto
 
-- Compartilhar com o time: cada pessoa roda a própria cópia no próprio PC.
-  Para ficar fácil, um cloudflared opcional no compose do remote-coding
-  (token e AUD no `.env`, sem depender do `my-server`). Fase 5.
+- Compartilhar com o time: cada pessoa roda a própria cópia no próprio PC
+  (fase 5). Para o domínio ficar fácil, um cloudflared opcional no compose do
+  remote-coding (token e AUD no `.env`, sem depender do `my-server`).
+- Wayland (portal ScreenCast + RemoteDesktop): hoje só X11; o instalador
+  explica como entrar na sessão Xorg.
+- Tailscale como acesso externo sem domínio.
+- Atualizações: `make update` e aviso de versão nova no PC (proposto; a
+  definir com o Rafael).

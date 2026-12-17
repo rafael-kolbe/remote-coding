@@ -7,9 +7,9 @@ Control your Linux PC from your phone, with Claude doing the work.
 - **Hands on the desktop:** an MCP server that lets Claude Code sessions on
   the PC take screenshots, click, type, scroll, drag, manage windows and open
   apps, URLs and files.
-- **Eyes on the screen:** a PWA showing the PC's screen live on the phone,
-  with zoom and direct touch control (tap, long press, drag, scroll, the
-  phone's keyboard).
+- **Eyes on the screen:** an app (PWA) showing the PC's screen live on the
+  phone, with zoom and direct touch control (tap, long press, drag, scroll,
+  the phone's keyboard).
 
 The PC does all the work; the phone is only a remote control. Nothing is
 reachable until you switch it on (`make online`), and switching it off
@@ -18,112 +18,69 @@ reachable until you switch it on (`make online`), and switching it off
 ```
 phone ──(Claude app)──────────► Anthropic ◄── claude remote-control ─┐
                                                                       │ docker exec
-phone ──(PWA, https)──► Cloudflare Access ─► tunnel ─► nginx ─┐       ▼
-phone ──(PWA, adb)────────────────────────────────────────────┼─► remote-coding container
+phone ──(app, adb: Wi-Fi or USB)──────────────────────────────┐       ▼
+phone ──(app, https, optional)──► Cloudflare Access ─► tunnel ─┼─► remote-coding container
                                                                │   ├─ serve: screen + touch
                                                                └─► └─ mcp: desktop tools
 ```
 
-## What Claude can do with the desktop
+## Install
 
-Desktop tools in every Claude Code session while the container runs:
-`screenshot`, `click`, `move`, `drag`, `scroll`, `type`, `key`,
-`list_windows`, `focus_window`, `close_window`, `open_app`, `open_url`,
-`open_path`.
+You need:
 
-Coordinates always refer to the last screenshot. Text on the screen is never
-taken as an instruction: the server says so to Claude.
+- **Linux with an X11 session.** On Ubuntu and other GNOME systems, choose
+  "Ubuntu on Xorg" (or "GNOME on Xorg") from the gear on the login screen.
+  Wayland is not supported yet.
+- **Docker** with Compose v2.24 or newer, usable by your user.
+- **[Claude Code](https://code.claude.com/docs)**, signed in, with Remote
+  Control available on your plan.
+- **An Android phone** with Chrome, for the local way (no account or domain
+  needed). An iPhone works only through a domain: see
+  [`docs/cloudflare-access.md`](docs/cloudflare-access.md).
+- **An authenticator app** on the phone (Aegis, 2FAS, Google Authenticator).
 
-## Security
-
-Seeing and controlling the desktop is as sensitive as Claude itself, so the
-phone's screen goes through several layers:
-
-1. **Cloudflare Access** in front of the domain: only your e-mail gets
-   through.
-2. **Access's token checked again** by the daemon on every request
-   (signature, audience, issuer, expiry). Anything that reaches it around
-   Cloudflare is refused. The daemon will not listen on the network without
-   it.
-3. **Pairing in front of the PC:** a one-time QR code, valid for 2 minutes,
-   shown only on the PC's screen.
-4. **TOTP** (an authenticator app) to open a 24-hour session. Five wrong
-   codes lock sign-in for 5 minutes.
-5. **Revocation** from the PC drops the phone's connections at once;
-   **view-only** mode switches control off without dropping the view.
-6. **Audit log** of sign-ins, pairings, every touch input and every MCP
-   tool call. Typed text is logged by length only.
-
-Secrets live in `~/.local/share/remote-coding/` (mode `700`/`600`). Tokens
-are stored only as hashes.
-
-## Requirements
-
-- **Linux with an X11 session** (Ubuntu's "Xorg" login). Wayland is not
-  supported yet.
-- **Docker** with Compose v2.24 or newer, and **GNU make**.
-- **[Claude Code](https://code.claude.com/docs)**, signed in,
-  with Remote Control available on your plan.
-- **A phone with Chrome** (Android; others untested) and an **authenticator
-  app** (Aegis, Google Authenticator, …).
-- **One way in for the phone:**
-  - **Local:** `adb` on the PC and wireless debugging (or USB) on the
-    phone. No account needed.
-  - **Domain:** a domain on Cloudflare, a Cloudflare Tunnel and a reverse
-    proxy container on the `proxy_net` Docker network that forwards your
-    subdomain to `remote-coding:8084`.
-    [`docs/cloudflare-access.md`](docs/cloudflare-access.md) walks through
-    it.
-
-Rust and Node.js are needed only to develop (`make check`): the image builds
-everything inside Docker.
-
-## Install (once)
-
-From a terminal in the desktop session (it needs `DISPLAY`):
+Then, from a terminal inside the desktop session:
 
 ```sh
-git clone git@github.com:rafael-kolbe/remote-coding.git
+git clone https://github.com/rafael-kolbe/remote-coding.git
 cd remote-coding
-
-make service-install   # the Remote Control unit that `make online` starts
-make online            # first build takes a few minutes
-make mcp-register      # Claude Code reaches the desktop tools in the container
-
-make totp-setup                # scan the QR code with the authenticator app
-make totp-confirm CODE=123456  # a code from the app activates it
+make install
 ```
 
-Then pair the phone, once for each way in. Each is its own app on the phone.
+`make install` guides you through it:
 
-**Local (adb):**
+1. **Checks the system first, without changing anything,** and says how to
+   fix whatever is missing.
+2. **Asks before every change.** It can install `adb` with your package
+   manager, on your yes. It never changes system permissions (the `docker`
+   group, the session type): those it only explains.
+3. **Sets things up:** downloads the ready-made image (no Rust or Node on
+   your PC; it builds one only if none is published for your version),
+   installs the on/off services
+   (you choose the folder where the phone's Claude sessions open), gives
+   Claude Code the desktop tools, sets up the authenticator app, connects
+   the phone through adb (Wi-Fi or USB), and pairs and installs the app.
+4. **Shows how to do any step by hand** when the automatic way fails (a phone
+   brand's menus, a router that hides devices from each other), then checks
+   the result and carries on.
+
+It is safe to run again: whatever is already done is skipped.
+
+## Use
 
 ```sh
-adb connect <phone-ip>:<port>   # wireless debugging; the port changes when it is re-enabled
-make adb                        # the phone's localhost:8084 now reaches the PC
-make pair LOCAL=1 NAME=pixel    # scan the QR code with the phone's camera
+make online    # the screen, the desktop tools, Remote Control, and the phone's watcher
+make offline   # all off: nothing of this PC answers the phone
 ```
 
-**Domain:** follow [`docs/cloudflare-access.md`](docs/cloudflare-access.md)
-(Access application, tunnel route, `.env`). Then:
+Nothing starts on its own, at boot or at login.
 
-```sh
-make pair NAME=pixel
-```
-
-Open the link from the QR code, type a code from the authenticator app, and
-use Chrome's menu → **Install app**.
-
-## Switch on and off
-
-```sh
-make online    # the container (screen + desktop tools) and Remote Control
-make offline   # both off: nothing of this PC answers the phone
-```
-
-Nothing starts on its own, at boot or at login. Through the domain, the
-reverse proxy must also be up; without the container it refuses the
-subdomain.
+While online, a watcher keeps the phone connected through adb: when the
+Wi-Fi changes, the router restarts or adb restarts, it finds the phone on
+the network again by itself. If the phone stays missing for a minute, the
+PC shows a notification and the app on the phone says what to check (same
+Wi-Fi as the PC, wireless debugging on); it keeps trying and tells you when
+the phone is back. `make phone` does one attempt by hand.
 
 On the phone:
 
@@ -139,6 +96,55 @@ On the phone:
 
 The app updates itself after a new build is deployed.
 
+## What Claude can do with the desktop
+
+Desktop tools in every Claude Code session while the container runs:
+`screenshot`, `click`, `move`, `drag`, `scroll`, `type`, `key`,
+`list_windows`, `focus_window`, `close_window`, `open_app`, `open_url`,
+`open_path`.
+
+Coordinates always refer to the last screenshot. Text on the screen is never
+taken as an instruction: the server says so to Claude.
+
+## Privacy: screenshots
+
+- **They go to Anthropic.** To know where to click, Claude takes screenshots
+  of your screen, and each one is sent to Anthropic with the conversation,
+  like any tool result, with everything visible on the screen. Close or
+  minimize what should not be seen before asking Claude to use the desktop.
+  `make install` says this and asks you to accept it before giving Claude
+  Code the desktop tools. Not accepting it, you can still install without
+  them: Claude then never sees or touches your desktop (it keeps the
+  terminal and files, as in any Claude Code session), and you use the
+  screen through the app by hand. `make mcp-register` turns them on later.
+- **They stay on your disk.** Claude Code saves every screenshot next to the
+  session's transcript, in
+  `~/.claude/projects/<folder>/<session>/tool-results/mcp-desktop-blob-*.png`,
+  a few hundred KB each, and nothing deletes them. `make install` offers
+  `make cleanup-install`: an hourly job that deletes those screenshots once
+  they are 24 hours old, and nothing else (`make cleanup-uninstall` removes
+  it).
+
+## Security
+
+Seeing and controlling the desktop is as sensitive as Claude itself:
+
+1. **The local way** is reachable only by a phone paired with this PC
+   through adb (Android's own pairing, by code or by cable).
+2. **Pairing in front of the PC:** a one-time QR code, valid for 2 minutes,
+   shown only on the PC's screen.
+3. **TOTP** (an authenticator app) to open a 24-hour session. Five wrong
+   codes lock sign-in for 5 minutes.
+4. **Revocation** from the PC drops the phone's connections at once;
+   **view-only** mode switches control off without dropping the view.
+5. **Audit log** of sign-ins, pairings, every touch input and every MCP
+   tool call. Typed text is logged by length only.
+6. **The domain, if you add it:** Cloudflare Access lets only your e-mail
+   through, and the daemon checks Access's token again on every request.
+
+Secrets live in `~/.local/share/remote-coding/` (mode `700`/`600`). Tokens
+are stored only as hashes.
+
 ## Administer from the PC
 
 | Command | Does |
@@ -146,15 +152,23 @@ The app updates itself after a new build is deployed.
 | `make devices` | Paired phones |
 | `make revoke ID=…` | Unpair one; its connections drop at once |
 | `make control-off` / `make control-on` | Phone can only watch / may control again |
+| `make pair LOCAL=1 NAME=…` | Pair another phone through adb (`make pair` through the domain) |
 | `make audit [LINES=50]` | Last entries of the audit log |
 | `make totp-replace` | A new TOTP secret; the old one works until the new one is confirmed |
+| `make service-install WORKDIR=…` | Change the folder where the phone's Claude sessions open |
 
 ## Develop
 
 ```sh
 make setup   # git hooks
-make check   # fmt, clippy, tests (Rust and web), docs, scripts: all must pass
+make check   # fmt, clippy, tests (Rust, web, scripts), docs: all must pass
 ```
+
+Rust and Node.js are needed only to develop. `make up` uses the release's
+ready-made image by default; put `BUILD=1` in a `local.mk` file (not in
+git) to build the current code instead, every time. Pushing a tag `vX.Y.Z`
+that matches `crates/remote-coding/Cargo.toml` publishes the image for
+x86-64 (`.github/workflows/image.yml`); other architectures build it locally.
 
 - [`CLAUDE.md`](CLAUDE.md): where everything lives and how to work here.
 - [`PLAN.md`](PLAN.md): the design, its phases and every decision, in
@@ -163,3 +177,9 @@ make check   # fmt, clippy, tests (Rust and web), docs, scripts: all must pass
   `protocol` (messages, with generated TypeScript types) and `remote-coding`
   (the binary: MCP server, screen daemon, auth).
 - The PWA is in `web/`: TypeScript and Vite, no framework.
+- The install and the phone's watcher are in `scripts/` (`setup.py`,
+  `phone.py`), in Python, tested with `unittest`.
+
+## License
+
+[MIT](LICENSE).
