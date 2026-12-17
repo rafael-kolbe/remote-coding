@@ -309,6 +309,23 @@ element("fit", HTMLButtonElement).addEventListener("click", () => {
   configureSoon();
 });
 
+// Hides the browser's own bars, which take most of a phone held sideways.
+// The installed app opens like this already (manifest: fullscreen).
+const fullButton = element("full", HTMLButtonElement);
+if (!document.fullscreenEnabled) fullButton.hidden = true;
+fullButton.addEventListener("click", () => {
+  if (document.fullscreenElement === null) {
+    void document.documentElement.requestFullscreen({ navigationUI: "hide" }).catch(() => {
+      showError("o navegador recusou a tela cheia");
+    });
+  } else {
+    void document.exitFullscreen();
+  }
+});
+document.addEventListener("fullscreenchange", () => {
+  fullButton.classList.toggle("on", document.fullscreenElement !== null);
+});
+
 window.addEventListener("resize", resize);
 resize();
 connection.connect();
