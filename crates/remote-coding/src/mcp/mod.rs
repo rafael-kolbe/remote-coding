@@ -93,18 +93,19 @@ pub(crate) struct DesktopServer {
 }
 
 /// Starts the server on stdin/stdout, against the X desktop in `$DISPLAY`,
-/// and serves until the client hangs up.
+/// opening apps, URLs and files with `launcher`, and serves until the client
+/// hangs up.
 ///
 /// # Errors
 ///
 /// When the X server cannot be reached or the MCP connection fails.
-pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn run(launcher: desktop::SystemLauncher) -> Result<(), Box<dyn std::error::Error>> {
     let desktop = Arc::new(desktop::X11Desktop::connect()?);
     let backends = Backends {
         screen: desktop.clone(),
         input: desktop.clone(),
         windows: desktop,
-        launcher: Arc::new(desktop::SystemLauncher),
+        launcher: Arc::new(launcher),
         app_dirs: apps::system_dirs(),
     };
     // One thread for the protocol is plenty; desktop calls run on tokio's

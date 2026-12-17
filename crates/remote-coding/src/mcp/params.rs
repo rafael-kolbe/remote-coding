@@ -159,6 +159,6 @@ pub(crate) struct OpenUrlParams {
 /// Arguments of `open_path`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct OpenPathParams {
-    /// An absolute path to an existing file or folder.
+    /// An absolute path to a file or folder.
     pub(crate) path: String,
 }

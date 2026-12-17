@@ -5,7 +5,12 @@
 //! Targets are validated when built ([`LaunchTarget`]), so nothing reaches
 //! the command line that could be read as an option or run an arbitrary
 //! command: an application id from the catalog, an `http(s)` URL, an
-//! absolute path that exists.
+//! absolute path.
+//!
+//! The helpers run either here ([`SystemLauncher::Direct`]) or, when this
+//! process lives in a container, in the user's session on the host
+//! ([`SystemLauncher::HostSession`]): opened apps must appear on the PC's
+//! desktop, not inside the container.
 
 use std::{
     path::{Path, PathBuf},
@@ -58,20 +63,19 @@ impl LaunchTarget {
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] unless `path` is absolute and exists. A relative
-    /// path would depend on the server's working directory, which the caller
-    /// cannot see.
+    /// [`Error::Invalid`] unless `path` is absolute: a relative path would
+    /// depend on the server's working directory, which the caller cannot
+    /// see. Whether it exists is not checked here, because this process may
+    /// not see the host's files; the opener reports a missing one.
     pub fn path(path: &Path) -> Result<Self> {
-        if !path.is_absolute() {
-            return Err(Error::invalid(format!(
+        if path.is_absolute() {
+            Ok(Self::Path(path.to_owned()))
+        } else {
+            Err(Error::invalid(format!(
                 "{} is not an absolute path",
                 path.display()
-            )));
+            )))
         }
-        let path = path
-            .canonicalize()
-            .map_err(|error| Error::invalid(format!("cannot open {}: {error}", path.display())))?;
-        Ok(Self::Path(path))
     }
 
     /// The program and arguments that open this target.
@@ -96,15 +100,48 @@ pub trait Launcher: Send + Sync {
 }
 
 /// Opens targets with `gtk-launch` and `xdg-open`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemLauncher;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SystemLauncher {
+    /// Runs the helpers as children of this process, on this machine.
+    #[default]
+    Direct,
+    /// Runs the helpers in the user's systemd session on the host, through
+    /// `systemd-run --user`. For a container that shares the host's session
+    /// bus and runs as the same user: the user manager has the session's
+    /// `$DISPLAY`, so what it starts opens on the PC's desktop.
+    HostSession,
+}
+
+impl SystemLauncher {
+    /// The command that opens `target`.
+    fn command(self, target: &LaunchTarget) -> Command {
+        let (program, args) = target.command();
+        match self {
+            Self::Direct => {
+                let mut command = Command::new(program);
+                command.args(args);
+                command
+            }
+            Self::HostSession => {
+                let mut command = Command::new("systemd-run");
+                // --wait hands back the helper's exit status. KillMode=process
+                // stops only the helper when it exits: the application it
+                // started shares its cgroup and would otherwise be killed
+                // with it.
+                command
+                    .args(["--user", "--wait", "--collect", "--quiet"])
+                    .args(["--property=KillMode=process", "--"])
+                    .arg(program)
+                    .args(args);
+                command
+            }
+        }
+    }
+}
 
 impl Launcher for SystemLauncher {
     fn launch(&self, target: &LaunchTarget) -> Result<()> {
-        let (program, args) = target.command();
-        let mut command = Command::new(program);
-        command.args(args);
-        spawn_detached(command, Duration::from_secs(5))
+        spawn_detached(self.command(target), Duration::from_secs(5))
     }
 }
 
@@ -181,15 +218,37 @@ mod tests {
     }
 
     #[test]
-    fn paths_must_be_absolute_and_exist() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = LaunchTarget::path(dir.path()).unwrap();
-        assert_eq!(
-            target,
-            LaunchTarget::Path(dir.path().canonicalize().unwrap())
-        );
+    fn paths_must_be_absolute() {
+        let target = LaunchTarget::path(Path::new("/home/user/notes.txt")).unwrap();
+        assert_eq!(target, LaunchTarget::Path("/home/user/notes.txt".into()));
         assert!(LaunchTarget::path(Path::new("relative/file")).is_err());
-        assert!(LaunchTarget::path(&dir.path().join("missing")).is_err());
+        assert!(LaunchTarget::path(Path::new("-rf")).is_err());
+    }
+
+    fn argv(command: &Command) -> Vec<String> {
+        std::iter::once(command.get_program())
+            .chain(command.get_args())
+            .map(|part| part.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn host_session_wraps_the_helper_in_systemd_run() {
+        let target = LaunchTarget::App("firefox".into());
+        assert_eq!(
+            argv(&SystemLauncher::Direct.command(&target)),
+            ["gtk-launch", "firefox"]
+        );
+        let wrapped = argv(&SystemLauncher::HostSession.command(&target));
+        assert_eq!(wrapped[..2], ["systemd-run", "--user"]);
+        assert!(wrapped.contains(&"--wait".to_owned()));
+        assert!(wrapped.contains(&"--property=KillMode=process".to_owned()));
+        // The helper and its target come after "--", so they can never be
+        // read as options of systemd-run.
+        assert_eq!(
+            wrapped[wrapped.len() - 3..],
+            ["--", "gtk-launch", "firefox"]
+        );
     }
 
     #[test]

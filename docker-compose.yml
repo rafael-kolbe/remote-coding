@@ -1,0 +1,60 @@
+# remote-coding: the on/off switch of the phone's access to this PC.
+#
+# While this container runs, Claude Code sessions on the host (the ones from
+# the phone through Remote Control included) have the desktop MCP tools: they
+# start `remote-coding mcp` inside it with `docker exec`. Stopped, the exec
+# fails and sessions simply have no desktop tools; Remote Control itself keeps
+# working without them.
+#
+# Start it ONLY through the Makefile (`make up`): it fills in the host paths
+# below (display, X authority, session bus), which change between logins.
+
+services:
+  remote-coding:
+    build: .
+    image: remote-coding:local
+    container_name: remote-coding
+    # Never on its own: running is the decision to allow remote control.
+    restart: "no"
+    init: true
+    # The host user: the X server and the session bus only accept their
+    # owner, and files the tools touch keep the right owner.
+    user: "${HOST_UID:?run through make up}:${HOST_GID:?run through make up}"
+    # The MCP server talks over docker exec's stdio, the desktop over unix
+    # sockets: no network at all. Phase 2 (the screen daemon) changes this.
+    network_mode: none
+    # Docker's default AppArmor profile denies every D-Bus message, and the
+    # launcher needs the session bus. Confinement buys nothing here anyway:
+    # the container holds the X server and the session bus on purpose, which
+    # is full control of the desktop session.
+    security_opt:
+      - apparmor=unconfined
+    # Phase 2 runs `remote-coding serve` here; until then the container only
+    # has to stay up for `docker exec`.
+    command: ["sleep", "infinity"]
+    environment:
+      DISPLAY: "${DISPLAY:?no DISPLAY: run from the desktop session}"
+      XAUTHORITY: /run/host/xauth/${XAUTH_FILE:?run through make up}
+      DBUS_SESSION_BUS_ADDRESS: unix:path=/run/host/bus
+      REMOTE_CODING_LAUNCHER: host-session
+      HOME: /tmp
+      # Where `open_app` finds the host's applications, in the host's order
+      # of precedence ($XDG_DATA_HOME, then $XDG_DATA_DIRS).
+      XDG_DATA_HOME: /host/home-data
+      XDG_DATA_DIRS: /host/usr-share/ubuntu:/host/flatpak-user/exports/share:/host/usr-share:/host/snapd-desktop
+    volumes:
+      # The X server: screen, input, windows.
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      # Its cookie. The directory, not the file: the display manager writes a
+      # new file at each login, and a file bind mount would keep the old one.
+      - ${XAUTH_DIR:?run through make up}:/run/host/xauth:ro
+      # The session bus, for systemd-run --user. Read-only still allows
+      # connecting to the socket.
+      - ${XDG_RUNTIME_DIR:?no XDG_RUNTIME_DIR}/bus:/run/host/bus:ro
+      # Application entries, read-only. Whole trees, because some entries are
+      # relative symlinks into their surroundings (../discord/…, flatpak's
+      # app/…/export).
+      - /usr/share:/host/usr-share:ro
+      - ${HOME}/.local/share/flatpak:/host/flatpak-user:ro
+      - /var/lib/snapd/desktop:/host/snapd-desktop:ro
+      - ${HOME}/.local/share/applications:/host/home-data/applications:ro

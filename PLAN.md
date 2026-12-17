@@ -61,10 +61,22 @@ Wayland no futuro se a sessão mudar.
 
 ### 2. Servidor MCP (`remote-coding mcp`)
 
-Servidor MCP por stdio (crate `rmcp`), registrado no Claude Code com escopo de
-usuário (`claude mcp add --scope user desktop -- remote-coding mcp`): toda
-sessão passa a ter as ferramentas, inclusive as do Remote Control. Como o
-processo nasce da sessão do Claude, herda o `DISPLAY`.
+Servidor MCP por stdio (crate `rmcp`) que roda **dentro do container do
+projeto** (`docker-compose.yml`, `make up` / `make down`). O Claude Code fica no
+host; o registro, com escopo de usuário, é
+`claude mcp add --scope user desktop -- docker exec -i remote-coding remote-coding mcp`
+(`make mcp-register`). O container é o liga/desliga:
+
+- **Ligado:** toda sessão do Claude Code no host, inclusive as do Remote
+  Control, tem as ferramentas de desktop.
+- **Desligado:** o `docker exec` falha, o servidor aparece como falho e as
+  sessões ficam sem as ferramentas. O Remote Control comum continua
+  funcionando, só sem mexer no PC.
+
+O container recebe só o necessário, por sockets: o X (`/tmp/.X11-unix` e o
+cookie do `XAUTHORITY`), o barramento D-Bus da sessão (para o `systemd-run
+--user`, que abre apps, URLs e arquivos **no host**, como o usuário) e as pastas
+de `.desktop` só para leitura. Roda com o UID do usuário e sem rede.
 
 | Ferramenta | O que faz |
 | --- | --- |
@@ -172,9 +184,9 @@ Cada fase termina com tudo testado, documentado e `make check` verde.
 
 ### Fase 1 — MCP de desktop ✅
 - `crates/desktop` (X11 + fakes) e `remote-coding mcp` com as ferramentas.
-- Registro e permissões: **não** no escopo de usuário. O MCP só existe nas
-  sessões do container do projeto (decidido depois da fase 1; desenho em
-  discussão), para o RC comum do host não ganhar mouse e teclado.
+- Container do projeto + registro via `docker exec` (ver "Servidor MCP").
+  Permissões: `screenshot` e `list_windows` liberados no `~/.claude/settings.json`;
+  o resto pede aprovação.
 - Ferramentas além da tabela: `key` aceita `repeat`; `screenshot` aceita
   `max_width`/`max_height`. `open_app` acha o app pelo nome do menu, nome
   traduzido, id do `.desktop` ou parte única de um deles.
@@ -214,7 +226,9 @@ iguais: nada das fases 1–4 se perde.
 | Híbrida: chat pelo Remote Control | Chat, aprovações e notificações prontos e seguros; o projeto foca no que não existe (tela e desktop). |
 | Rust | O compilador pega mais erros; um binário só, sem runtime. |
 | PWA em vez de app nativo | Sem Play Store nem build Android; o Chrome já dá zoom e instalação. |
-| MCP por stdio, escopo de usuário | Toda sessão do Claude ganha as ferramentas, sem daemon intermediário. |
+| MCP por stdio, dentro do container, alcançado por `docker exec` | O container ligado é a decisão de permitir controle remoto; desligado, nenhuma sessão tem mouse e teclado do PC, e o RC comum segue normal. `docker exec` em vez de HTTP: nenhuma porta aberta, nenhuma autenticação a mais. |
+| Apps abertos pelo `systemd-run --user` do host | De dentro do container, `xdg-open`/`gtk-launch` abririam os apps no container. Pelo barramento da sessão, o systemd do usuário roda no host, com o `DISPLAY` da sessão. `--wait` devolve o status; `KillMode=process` não mata o app quando o helper sai. |
+| Container sem AppArmor (`apparmor=unconfined`) | O perfil padrão do Docker nega toda mensagem D-Bus, e o `systemd-run` precisa dela. Confinar não protege nada: o container já tem o X e o barramento da sessão de propósito. Aprovado pelo usuário. |
 | Tela por WebSocket, não WebRTC | O túnel não passa UDP; funciona igual dentro e fora de casa. |
 | Access + JWT validado + pareamento + TOTP | Defesa em camadas: ver e controlar o desktop é tão sensível quanto o Claude. |
 | Sempre pelo domínio, mesmo na LAN | PWA exige HTTPS; evita certificado local. |
@@ -227,8 +241,6 @@ iguais: nada das fases 1–4 se perde.
 
 ## Em aberto
 
-- Lista inicial de ferramentas do MCP liberadas sem aprovação. Proposta:
-  só `screenshot` e `list_windows` (anotadas `readOnlyHint`); o resto pede.
 - Duração da sessão da PWA e timeout por inatividade.
 - Subdomínio final.
 - Atalho global do kill switch no PC.

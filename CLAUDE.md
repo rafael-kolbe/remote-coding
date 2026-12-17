@@ -14,8 +14,8 @@ everything; the phone is only a remote control.
 
 ## Status
 
-Phase 0 (foundation) and phase 1 (desktop MCP server: `remote-coding mcp`)
-done. Next: phase 2 (live screen on the phone, localhost).
+Phase 0 (foundation) and phase 1 (desktop MCP server: `remote-coding mcp`,
+run inside the project's container) done. Next: phase 2 (live screen on the phone, localhost).
 
 The hooks in `.claude/settings.json` run only when Claude Code is started in
 this directory (`cd remote-coding && claude`), not from `my-server/`.
@@ -38,6 +38,7 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | X11 implementation (capture, XTest input, EWMH windows, keymap) | `crates/desktop/src/x11/` |
 | Fake desktop for tests (feature `fake`) | `crates/desktop/src/fake.rs` |
 | MCP server (desktop tools for Claude Code) and its tests | `crates/remote-coding/src/mcp/` (`mod.rs` tools, `params.rs` arguments, `tests.rs`) |
+| The container (the on/off switch of remote control): image, mounts, host session access | `Dockerfile`, `docker-compose.yml`, `.dockerignore`; `make up` / `make down` |
 | Wire protocol between daemon and PWA (messages, generated TS types) *(phase 2)* | `crates/protocol/` |
 | Screen daemon (HTTP/WS, streaming, direct control) *(phase 2)* | `crates/remote-coding/src/serve/` |
 | PWA (phone screen client) *(phase 2)* | `web/` |
@@ -56,7 +57,8 @@ change. Rows marked *(phase N)* are planned and do not exist yet.
 | Command | What it does |
 | --- | --- |
 | `make setup` | Once per clone: enables the git hooks in `.githooks/` |
-| `make install` | Installs `remote-coding` in `~/.cargo/bin`, the binary Claude Code starts; rerun after changes |
+| `make up` / `make down` | Build and start / stop the container: Claude Code sessions have the desktop tools only while it runs. Run from a terminal in the desktop session (it reads `DISPLAY`, `XAUTHORITY`) |
+| `make mcp-register` | Once per machine: registers the MCP server (user scope) as `docker exec` into the container |
 | `make test-x11` | Read-only tests against the real X desktop (screen, windows, keymap; no input) |
 | `make check` | Everything that must pass before a change is done: fmt, clippy (warnings are errors), tests, unused deps, docs, script tests, no skipped tests; then lists comments to review |
 | `make stale-comments` | Comments whose code changed while they did not (`STAGED=1`: the next commit; `BASE=origin/main`: a branch) |

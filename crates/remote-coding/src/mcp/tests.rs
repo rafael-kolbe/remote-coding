@@ -496,7 +496,9 @@ async fn opens_apps_urls_and_paths_after_validating_them() {
         .err("open_url", json!({"url": "file:///etc/passwd"}))
         .await;
 
-    harness.ok("open_path", json!({"path": apps.path()})).await;
+    harness
+        .ok("open_path", json!({"path": "/home/user/notes.txt"}))
+        .await;
     harness
         .err("open_path", json!({"path": "relative/path"}))
         .await;
@@ -506,7 +508,7 @@ async fn opens_apps_urls_and_paths_after_validating_them() {
         [
             LaunchTarget::App("org.gnome.Nautilus".into()),
             LaunchTarget::url("https://example.com").unwrap(),
-            LaunchTarget::Path(apps.path().canonicalize().unwrap()),
+            LaunchTarget::Path("/home/user/notes.txt".into()),
         ]
     );
 }

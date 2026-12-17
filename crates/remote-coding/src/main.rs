@@ -10,7 +10,7 @@ mod mcp;
 
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 /// Command-line interface.
 #[derive(Debug, Parser)]
@@ -24,14 +24,40 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// MCP server on stdin/stdout with the desktop's screen, mouse, keyboard
-    /// and windows as tools. Started by Claude Code, not by hand:
-    /// `claude mcp add --scope user desktop -- remote-coding mcp`.
-    Mcp,
+    /// and windows as tools. Started by Claude Code inside the project's
+    /// container (`docker exec -i remote-coding remote-coding mcp`), so the
+    /// tools exist only while the container runs.
+    Mcp {
+        /// Where opened apps, URLs and files run: `direct` here, or
+        /// `host-session` in the host user's systemd session (from the
+        /// container, whose own programs the user would never see).
+        #[arg(long, value_enum, env = "REMOTE_CODING_LAUNCHER", default_value_t)]
+        launcher: Launcher,
+    },
+}
+
+/// `--launcher` values, mapped onto [`desktop::SystemLauncher`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+enum Launcher {
+    /// Children of this process, on this machine.
+    #[default]
+    Direct,
+    /// `systemd-run --user` in the host's session.
+    HostSession,
+}
+
+impl From<Launcher> for desktop::SystemLauncher {
+    fn from(launcher: Launcher) -> Self {
+        match launcher {
+            Launcher::Direct => Self::Direct,
+            Launcher::HostSession => Self::HostSession,
+        }
+    }
 }
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
-        Command::Mcp => mcp::run(),
+        Command::Mcp { launcher } => mcp::run(launcher.into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -46,7 +72,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, Command};
+    use super::{Cli, Command, Launcher};
     use clap::{CommandFactory, Parser};
 
     /// clap checks the CLI definition only when it is parsed; this catches a
@@ -65,8 +91,20 @@ mod tests {
     #[test]
     fn parses_the_mcp_subcommand_and_requires_one() {
         let cli = Cli::try_parse_from(["remote-coding", "mcp"]).unwrap();
-        assert!(matches!(cli.command, Command::Mcp));
+        assert!(matches!(cli.command, Command::Mcp { .. }));
         assert!(Cli::try_parse_from(["remote-coding"]).is_err());
         assert!(Cli::try_parse_from(["remote-coding", "nope"]).is_err());
+    }
+
+    #[test]
+    fn the_launcher_is_chosen_by_flag() {
+        let cli = Cli::try_parse_from(["remote-coding", "mcp", "--launcher", "host-session"]);
+        assert!(matches!(
+            cli.unwrap().command,
+            Command::Mcp {
+                launcher: Launcher::HostSession
+            }
+        ));
+        assert!(Cli::try_parse_from(["remote-coding", "mcp", "--launcher", "bogus"]).is_err());
     }
 }
