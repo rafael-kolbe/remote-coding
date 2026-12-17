@@ -104,8 +104,8 @@ pub(crate) struct DesktopServer {
 }
 
 /// Starts the server on stdin/stdout, against the X desktop in `$DISPLAY`,
-/// opening apps, URLs and files with `launcher`, and serves until the client
-/// hangs up.
+/// opening apps, URLs and files with `launcher` and recording tool calls in
+/// the data directory's audit log, and serves until the client hangs up.
 ///
 /// # Errors
 ///

@@ -343,7 +343,9 @@ async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
 
 type Sender = SplitSink<WebSocket, Message>;
 
-/// The capture loop of one connection; ends when the phone goes away.
+/// The capture loop of one connection, which also sends the notices; ends
+/// when the phone goes away, or after sending [`ServerMessage::Ended`]
+/// (closing the socket).
 async fn stream_frames(
     mut sender: Sender,
     screen: Arc<dyn ScreenSource>,
