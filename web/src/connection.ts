@@ -38,7 +38,11 @@ export class Connection {
     private readonly url: string,
     private readonly handlers: Handlers,
     private readonly open: (url: string) => SocketLike = (url) => new WebSocket(url),
-    private readonly schedule: (run: () => void, ms: number) => ReturnType<typeof setTimeout> = setTimeout,
+    // A wrapper, not setTimeout itself: called as this.schedule(), the
+    // browser's setTimeout throws "Illegal invocation" (wrong `this`), and
+    // the connection would never retry.
+    private readonly schedule: (run: () => void, ms: number) => ReturnType<typeof setTimeout> = (run, ms) =>
+      setTimeout(run, ms),
   ) {}
 
   connect(): void {

@@ -28,7 +28,8 @@ type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 struct Daemon {
     port: u16,
     desktop: Arc<FakeDesktop>,
-    _web: tempfile::TempDir,
+    /// The PWA directory served; deleted with the daemon.
+    web: tempfile::TempDir,
 }
 
 impl Daemon {
@@ -54,11 +55,7 @@ impl Daemon {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self {
-            port,
-            desktop,
-            _web: web,
-        }
+        Self { port, desktop, web }
     }
 
     /// A WebSocket handshake with the given `Origin` (none if `None`).
@@ -158,6 +155,37 @@ async fn serves_the_pwa_with_protective_headers() {
     let lower = response.to_lowercase();
     assert!(lower.contains("x-frame-options: deny"), "{response}");
     assert!(lower.contains("content-security-policy:"), "{response}");
+}
+
+#[tokio::test]
+async fn pages_are_revalidated_and_hashed_build_files_kept() {
+    let daemon = Daemon::start(800, 600).await;
+    let assets = daemon.web.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    std::fs::write(assets.join("index-abc123.js"), "export {};").unwrap();
+    let host = format!("localhost:{}", daemon.port);
+
+    let page = daemon.get("/", &host).await.to_lowercase();
+    assert!(page.contains("cache-control: no-cache"), "{page}");
+
+    let script = daemon
+        .get("/assets/index-abc123.js", &host)
+        .await
+        .to_lowercase();
+    assert!(script.starts_with("http/1.1 200"), "{script}");
+    assert!(
+        script.contains("cache-control: public, max-age=31536000, immutable"),
+        "{script}"
+    );
+
+    // A build file that does not exist (an old build's, after a deploy) must
+    // not be cached as if it would never change.
+    let missing = daemon
+        .get("/assets/index-gone.js", &host)
+        .await
+        .to_lowercase();
+    assert!(missing.starts_with("http/1.1 404"), "{missing}");
+    assert!(!missing.contains("immutable"), "{missing}");
 }
 
 #[tokio::test]

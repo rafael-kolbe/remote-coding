@@ -14,10 +14,13 @@ body {
   position: fixed;
   top: 0;
   left: 0;
-  right: 0;
-  /* Set by main.ts: the on-screen keyboard's height, so the canvas ends
-     where the keyboard starts. */
-  bottom: var(--keyboard, 0px);
+  /* Explicit sizes, never left/right/bottom insets: a canvas is a replaced
+     element, so without them it takes its bitmap's size, and main.ts sizes
+     the bitmap from the element (times the pixel ratio), which then grows
+     on every resize. --keyboard, set by main.ts, is the on-screen
+     keyboard's height: the canvas ends where the keyboard starts. */
+  width: 100%;
+  height: calc(100% - var(--keyboard, 0px));
   /* Pointer events reach the page untouched: no browser pan or zoom. */
   touch-action: none;
 }

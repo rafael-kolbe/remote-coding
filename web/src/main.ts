@@ -5,7 +5,7 @@
 import "./style.css";
 import { Connection, type Status } from "./connection";
 import { type Gesture, Gestures } from "./gestures";
-import { newBuildServed } from "./update";
+import { newBuildServed, reloadAllowed } from "./update";
 import { ScrollAccumulator, keyCombination, textMessages } from "./input";
 import type { ClientMessage } from "./protocol/ClientMessage";
 import {
@@ -127,21 +127,26 @@ function showError(message: string): void {
 
 /** This page's script: names the build, to notice a newer one. */
 const runningBuild = document.querySelector<HTMLScriptElement>('script[type="module"]')?.getAttribute("src") ?? null;
-let everOpen = false;
+/** Kept across the reload itself, to keep reloads from looping. */
+const LAST_RELOAD_KEY = "remote-coding:last-reload";
 
 function setStatus(value: Status): void {
-  if (value === "open" && everOpen && runningBuild !== null) {
-    // Back after a drop, perhaps a deploy: reload if the build changed.
+  if (value === "open" && runningBuild !== null) {
+    // Connected (after a deploy, or opening): reload if the build changed.
     void newBuildServed(runningBuild, () =>
       fetch("/", { cache: "no-store" }).then((response) => {
         if (!response.ok) throw new Error(`index: ${String(response.status)}`);
         return response.text();
       }),
     ).then((changed) => {
-      if (changed) location.reload();
+      const stored = sessionStorage.getItem(LAST_RELOAD_KEY);
+      const now = Date.now();
+      if (changed && reloadAllowed(stored === null ? null : Number(stored), now)) {
+        sessionStorage.setItem(LAST_RELOAD_KEY, String(now));
+        location.reload();
+      }
     });
   }
-  if (value === "open") everOpen = true;
   status.className = value;
   status.textContent = value === "open" ? "" : value === "connecting" ? "conectando…" : "desconectado";
   if (value === "open") {

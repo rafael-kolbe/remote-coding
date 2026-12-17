@@ -23,10 +23,11 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Instant};
 use axum::{
     Router,
     extract::{
-        State, WebSocketUpgrade,
+        Request, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
-    middleware,
+    http::{HeaderValue, header},
+    middleware::{self, Next},
     response::Response,
     routing::get,
 };
@@ -87,7 +88,30 @@ pub(crate) fn router(desktop: Desktop, web_dir: PathBuf, allowed: AllowedHosts) 
         .route("/ws", get(upgrade))
         .with_state(desktop)
         .fallback_service(ServeDir::new(web_dir))
+        .layer(middleware::from_fn(cache_policy))
         .layer(middleware::from_fn_with_state(allowed, guard::guard))
+}
+
+/// Where the PWA's hashed build files live: a new build has new names.
+const ASSETS: &str = "/assets/";
+
+/// Tells the browser how long it may keep what it got. Left to guess, it
+/// keeps `index.html` for a while and keeps opening an old build after a
+/// deploy. So everything is revalidated on each load (cheap: `ServeDir`
+/// answers 304 when unchanged), except the hashed build files, which never
+/// change under their name.
+async fn cache_policy(request: Request, next: Next) -> Response {
+    let immutable = request.uri().path().starts_with(ASSETS);
+    let mut response = next.run(request).await;
+    let policy = if immutable && response.status().is_success() {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(policy));
+    response
 }
 
 /// Starts the daemon against the X desktop in `$DISPLAY` and serves until
