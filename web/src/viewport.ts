@@ -53,11 +53,26 @@ function scaleLimits(view: View, canvas: Canvas): [number, number] {
  * `viewport` with its scale within limits and its origin moved so the screen
  * covers the canvas where it can: no panning past the edges, and centred on
  * the axes where it is smaller than the canvas.
+ *
+ * Also the way back from a bad state: a canvas with no area (it can collapse
+ * for a moment while the keyboard opens or the app goes to the background)
+ * gives a zero fit scale, divisions by zero, and an origin of NaN or
+ * Infinity that no pan or pinch would ever move again. Such values are
+ * replaced, and an empty canvas leaves a sane viewport untouched.
  */
 export function clamp(viewport: Viewport, view: View, canvas: Canvas): Viewport {
+  const sane = (value: number, fallback: number): number => (Number.isFinite(value) ? value : fallback);
+  const validScale = Number.isFinite(viewport.scale) && viewport.scale > 0;
+  if (canvas.width < 1 || canvas.height < 1) {
+    return {
+      scale: validScale ? viewport.scale : 1,
+      origin: { x: sane(viewport.origin.x, view.screen_x), y: sane(viewport.origin.y, view.screen_y) },
+    };
+  }
   const [min, max] = scaleLimits(view, canvas);
-  const scale = Math.min(max, Math.max(min, viewport.scale));
-  const axis = (origin: number, start: number, length: number, canvasLength: number): number => {
+  const scale = Math.min(max, Math.max(min, validScale ? viewport.scale : min));
+  const axis = (wanted: number, start: number, length: number, canvasLength: number): number => {
+    const origin = sane(wanted, start);
     const visible = canvasLength / scale;
     if (visible >= length) {
       return start - (visible - length) / 2;

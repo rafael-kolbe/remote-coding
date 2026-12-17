@@ -358,9 +358,15 @@ interface VirtualKeyboard extends EventTarget {
 
 let keyboardHeight = 0;
 
+/** The most of the window the keyboard may take: the canvas keeps the rest. */
+const KEYBOARD_MAX_SHARE = 0.75;
+
 /** Fits the canvas above the on-screen keyboard (0 when it is closed). */
 function setKeyboard(height: number): void {
-  const rounded = Math.max(0, Math.round(height));
+  // A report as tall as the window (seen mid-transition) would leave no
+  // canvas at all.
+  const limit = window.innerHeight * KEYBOARD_MAX_SHARE;
+  const rounded = Math.max(0, Math.round(Math.min(height, limit)));
   if (rounded === keyboardHeight) return;
   keyboardHeight = rounded;
   document.documentElement.style.setProperty("--keyboard", `${rounded}px`);
@@ -379,6 +385,9 @@ if (virtualKeyboard !== undefined) {
   const visual = window.visualViewport;
   visual.addEventListener("resize", () => setKeyboard(window.innerHeight - visual.height - visual.offsetTop));
 }
+
+// Without the field the keyboard is gone, even if no geometry event said so.
+keys.addEventListener("blur", () => setKeyboard(0));
 
 window.addEventListener("resize", resize);
 resize();

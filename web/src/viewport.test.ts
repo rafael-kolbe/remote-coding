@@ -138,3 +138,37 @@ describe("reveal", () => {
     expect(reveal(viewport, v, phone, { x: 1919, y: 1079 }).origin).toEqual({ x: 1920 - 400, y: 1080 - 800 });
   });
 });
+
+describe("recovery from a collapsed canvas", () => {
+  const v = view(1920, 1080);
+  const empty = { width: 400, height: 0, pixelRatio: 3 };
+
+  it("keeps a sane viewport while the canvas has no area", () => {
+    const viewport = clamp({ scale: 1, origin: { x: 100, y: 200 } }, v, phone);
+    expect(clamp(viewport, v, empty)).toEqual(viewport);
+    expect(fitted(v, empty).origin.x).toBeTypeOf("number");
+    expect(Number.isFinite(fitted(v, empty).scale)).toBe(true);
+  });
+
+  it("never turns an empty canvas into NaN through zoom or pan", () => {
+    let viewport = fitted(v, empty);
+    viewport = zoomAt(viewport, v, empty, { x: 10, y: 0 }, 2);
+    viewport = pan(viewport, v, empty, { x: 5, y: 5 });
+    for (const value of [viewport.scale, viewport.origin.x, viewport.origin.y]) {
+      expect(Number.isFinite(value)).toBe(true);
+    }
+  });
+
+  it("brings a NaN or infinite viewport back on the screen", () => {
+    for (const broken of [
+      { scale: Number.NaN, origin: { x: Number.NaN, y: Number.NaN } },
+      { scale: 0, origin: { x: Number.NEGATIVE_INFINITY, y: Number.POSITIVE_INFINITY } },
+      { scale: 2, origin: { x: Number.NaN, y: 10 } },
+    ]) {
+      const fixed = clamp(broken, v, phone);
+      expect(fixed.scale).toBeGreaterThan(0);
+      expect(Number.isFinite(fixed.origin.x) && Number.isFinite(fixed.origin.y)).toBe(true);
+      expect(screenPixel(fixed, v, { x: 200, y: 400 })).not.toBeNull();
+    }
+  });
+});
