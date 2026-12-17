@@ -157,8 +157,12 @@ Segredos (TOTP, hashes de token, chave de sessão) em
 
 - **Contexto seguro:** PWA (service worker) exige HTTPS, então o caminho padrão
   é sempre o domínio via Cloudflare, mesmo em casa.
-- **Desenvolvimento:** `adb reverse tcp:8084 tcp:8084` com o celular no USB:
-  o `localhost` do celular vira o PC, e `localhost` conta como contexto seguro.
+- **Desenvolvimento:** `adb reverse tcp:8084 tcp:8084`: o `localhost` do
+  celular vira o PC, e `localhost` conta como contexto seguro. De preferência
+  pelo **adb sem fio** (Opções do desenvolvedor → Depuração por Wi‑Fi;
+  `adb pair` uma vez, depois `adb connect IP:porta` e o `reverse`), sem cabo
+  e sem expor a porta na rede local. A porta do `connect` muda quando a
+  depuração sem fio é religada.
 - **Do nginx ao daemon:** o nginx está em container na `proxy_net` e o daemon no
   host. Previsto: `extra_hosts: host.docker.internal:host-gateway` no nginx e o
   daemon escutando também no IP da bridge Docker (nunca `0.0.0.0`). Decidido na
@@ -191,11 +195,11 @@ Cada fase termina com tudo testado, documentado e `make check` verde.
   `max_width`/`max_height`. `open_app` acha o app pelo nome do menu, nome
   traduzido, id do `.desktop` ou parte única de um deles.
 
-### Fase 2 — Tela ao vivo (localhost) — feita, falta testar no celular
+### Fase 2 — Tela ao vivo (localhost) ✅
 - `remote-coding serve` + PWA: tela em JPEG, zoom/pan, controle direto.
-- Só `127.0.0.1`; testado no PC (Chrome headless, só visualização).
-  **Falta:** celular via `adb reverse tcp:8084 tcp:8084` e abrir
-  `http://localhost:8084`, com toque, pinça, teclado e instalação da PWA.
+- Só `127.0.0.1`; testado no PC (Chrome headless) e no celular (adb sem fio):
+  tela, toques e digitação. Com o teclado aberto, a página encolhe acima dele
+  e a vista segue o último ponto tocado.
 - O daemon é o processo principal do container (`make up`); porta publicada só
   em `127.0.0.1:8084`.
 - Gestos: toque = clique; toque longo = botão direito; arrastar = mover a

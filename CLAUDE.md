@@ -16,8 +16,8 @@ everything; the phone is only a remote control.
 
 Phase 0 (foundation) and phase 1 (desktop MCP server: `remote-coding mcp`,
 run inside the project's container) done. Phase 2 (live screen on the phone,
-localhost: `remote-coding serve` + the PWA) built and tested on the PC; still
-to try on a real phone (`adb reverse`). Next: phase 3 (authentication).
+localhost: `remote-coding serve` + the PWA) done, tested on the phone through
+`adb reverse` over wireless adb. Next: phase 3 (authentication).
 
 The hooks in `.claude/settings.json` run only when Claude Code is started in
 this directory (`cd remote-coding && claude`), not from `my-server/`.
