@@ -6,6 +6,7 @@ import {
   fitted,
   frameRect,
   pan,
+  reveal,
   screenPixel,
   toggleZoom,
   wantedFrameSize,
@@ -105,5 +106,34 @@ describe("wantedFrameSize", () => {
     expect(wantedFrameSize(fitted(v, phone), v, phone)).toEqual({ width: 1200, height: 675 });
     const deep = zoomAt(fitted(v, phone), v, phone, { x: 0, y: 0 }, 100);
     expect(wantedFrameSize(deep, v, phone)).toEqual({ width: 1920, height: 1080 });
+  });
+});
+
+describe("reveal", () => {
+  const v = view(1920, 1080);
+  // Zoomed to 1 CSS px per screen px, top-left of the screen in view.
+  const zoomed = { scale: 1, origin: { x: 0, y: 0 } };
+
+  it("leaves the view alone when the point is already in sight", () => {
+    const viewport = clamp(zoomed, v, phone);
+    expect(reveal(viewport, v, phone, { x: 200, y: 400 })).toEqual(viewport);
+  });
+
+  it("moves the view up when the keyboard hides the point", () => {
+    // The keyboard took the bottom half: 400 CSS px of canvas left.
+    const shrunk = { width: 400, height: 400, pixelRatio: 3 };
+    const viewport = clamp({ scale: 1, origin: { x: 0, y: 0 } }, v, shrunk);
+    const target = { x: 200, y: 700 };
+    const moved = reveal(viewport, v, shrunk, target);
+    expect(moved.scale).toBe(1);
+    expect(moved.origin.y).toBe(700 + 48 - 400);
+    const onCanvas = (target.y - moved.origin.y) * moved.scale;
+    expect(onCanvas).toBeGreaterThan(0);
+    expect(onCanvas).toBeLessThan(400);
+  });
+
+  it("never pans past the edge of the screen", () => {
+    const viewport = clamp(zoomed, v, phone);
+    expect(reveal(viewport, v, phone, { x: 1919, y: 1079 }).origin).toEqual({ x: 1920 - 400, y: 1080 - 800 });
   });
 });

@@ -128,6 +128,35 @@ export function pan(viewport: Viewport, view: View, canvas: Canvas, delta: Point
   );
 }
 
+/** Room kept between a revealed point and the canvas edge, in CSS pixels. */
+const REVEAL_MARGIN = 48;
+
+/**
+ * The view moved as little as possible to show screen point `target` on the
+ * canvas, with a margin; zoom unchanged. Used when the keyboard opens and
+ * the canvas shrinks: the field just tapped must stay in sight.
+ */
+export function reveal(viewport: Viewport, view: View, canvas: Canvas, target: Point): Viewport {
+  const axis = (origin: number, point: number, length: number): number => {
+    const margin = Math.min(REVEAL_MARGIN, length / 2) / viewport.scale;
+    const visible = length / viewport.scale;
+    if (point - margin < origin) return point - margin;
+    if (point + margin > origin + visible) return point + margin - visible;
+    return origin;
+  };
+  return clamp(
+    {
+      scale: viewport.scale,
+      origin: {
+        x: axis(viewport.origin.x, target.x, canvas.width),
+        y: axis(viewport.origin.y, target.y, canvas.height),
+      },
+    },
+    view,
+    canvas,
+  );
+}
+
 /**
  * Double tap: from a fitted view to 100% around the tapped point, from any
  * zoom back to fitted.

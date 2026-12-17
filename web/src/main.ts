@@ -15,6 +15,7 @@ import {
   fitted,
   frameRect,
   pan,
+  reveal,
   screenPixel,
   toggleZoom,
   wantedFrameSize,
@@ -52,6 +53,8 @@ let frame: ImageBitmap | null = null;
 let frameSequence = 0;
 let shownSequence = 0;
 let nextTapDouble = false;
+/** The screen point of the last tap: where the user is about to type. */
+let lastTap: { x: number; y: number } | null = null;
 let lastConfigure = { width: 0, height: 0 };
 let configureTimer: ReturnType<typeof setTimeout> | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -105,6 +108,8 @@ function resize(): void {
   canvas.height = Math.round(info.height * info.pixelRatio);
   if (view !== null) {
     viewport = viewport === null ? fitted(view, info) : clamp(viewport, view, info);
+    // The keyboard opening shrinks the canvas: keep the tapped field in view.
+    if (lastTap !== null) viewport = reveal(viewport, view, info, lastTap);
   }
   draw();
   configureSoon();
@@ -171,6 +176,7 @@ function act(gesture: Gesture): void {
     case "tap": {
       const target = screenPixel(viewport, view, gesture.at);
       if (target === null) return;
+      lastTap = target;
       send({ type: "click", ...target, button: "left", count: nextTapDouble ? 2 : 1 });
       nextTapDouble = false;
       doubleButton.classList.remove("on");
@@ -184,15 +190,19 @@ function act(gesture: Gesture): void {
       return;
     }
     case "doubleTap":
+      lastTap = null;
       viewport = toggleZoom(viewport, view, info, gesture.at);
       draw();
       configureSoon();
       return;
     case "pan":
+      // Moving the view by hand: it now shows what the user chose.
+      lastTap = null;
       viewport = pan(viewport, view, info, gesture.delta);
       draw();
       return;
     case "pinch":
+      lastTap = null;
       viewport = zoomAt(viewport, view, info, gesture.center, gesture.factor);
       draw();
       return;
@@ -293,6 +303,7 @@ element("esc", HTMLButtonElement).addEventListener("click", () => send({ type: "
 element("super", HTMLButtonElement).addEventListener("click", () => send({ type: "key", keys: "super" }));
 element("fit", HTMLButtonElement).addEventListener("click", () => {
   if (view === null) return;
+  lastTap = null;
   viewport = fitted(view, canvasInfo());
   draw();
   configureSoon();
