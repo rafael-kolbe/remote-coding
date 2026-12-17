@@ -3,7 +3,7 @@
 // connection. Logic worth testing lives in those modules, not here.
 
 import "./style.css";
-import { AuthApi, endMessage, pairCodeFrom, stepMessage } from "./auth";
+import { AuthApi, endMessage, pairCodeFrom, stepMessage, switchLabel } from "./auth";
 import { Connection, type Status } from "./connection";
 import { type Gesture, Gestures } from "./gestures";
 import { newBuildServed, reloadAllowed } from "./update";
@@ -510,6 +510,15 @@ async function refresh(note: string | null = null): Promise<void> {
     // tries again when it is opened next.
     if (!streaming) showPanel("Sem conexão com o PC.", note, false);
     return;
+  }
+  // The other way in (local via adb, or the domain), in the menu and
+  // under the sign-in panel: plain links, the browser does the rest.
+  for (const link of [element("switch-way", HTMLAnchorElement), element("auth-switch-way", HTMLAnchorElement)]) {
+    link.hidden = current.other_way === null;
+    if (current.other_way !== null) {
+      link.href = current.other_way.url;
+      link.textContent = switchLabel(current.other_way.kind);
+    }
   }
   const step = stepMessage(current.state);
   if (step === null) {

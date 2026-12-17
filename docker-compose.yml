@@ -4,8 +4,10 @@
 # - Claude Code sessions on the host (the ones from the phone through Remote
 #   Control included) have the desktop MCP tools: they start
 #   `remote-coding mcp` inside it with `docker exec`;
-# - the screen daemon serves the phone's PWA on http://localhost:8084, to
-#   paired phones signed in with a TOTP code.
+# - the screen daemon serves the phone's PWA to paired phones signed in with
+#   a TOTP code, two ways: through the domain (Cloudflare Access, the tunnel,
+#   then nginx on the `proxy_net` network, which needs .env) and through
+#   `adb reverse` into a socket in the data directory (`make adb`).
 # Stopped, neither exists: sessions simply have no desktop tools, and Remote
 # Control itself keeps working without them.
 #
@@ -23,12 +25,18 @@ services:
     # The host user: the X server and the session bus only accept their
     # owner, and files the tools touch keep the right owner.
     user: "${HOST_UID:?run through make up}:${HOST_GID:?run through make up}"
-    # The screen daemon for the phone. Published on the host's loopback
-    # only: phones reach it through adb (development) or, from phase 4, the
-    # Cloudflare tunnel. (Inside the container it must listen on 0.0.0.0 for
-    # Docker to forward to it.)
-    ports:
-      - "127.0.0.1:8084:8084"
+    # No published port: the domain comes in from nginx on `proxy_net`, the
+    # local way through the socket in the data directory.
+    networks:
+      - proxy_net
+    # The way in through the domain: REMOTE_CODING_LISTEN (the proxy
+    # network), the public URL and the Access application (see
+    # .env.example and docs/cloudflare-access.md). Without .env the daemon
+    # listens on the container's own loopback, which nothing reaches: only
+    # the local way works.
+    env_file:
+      - path: .env
+        required: false
     # Docker's default AppArmor profile denies every D-Bus message, and the
     # launcher needs the session bus. Confinement buys nothing here anyway:
     # the container holds the X server and the session bus on purpose, which
@@ -40,7 +48,7 @@ services:
       XAUTHORITY: /run/host/xauth/${XAUTH_FILE:?run through make up}
       DBUS_SESSION_BUS_ADDRESS: unix:path=/run/host/bus
       REMOTE_CODING_LAUNCHER: host-session
-      REMOTE_CODING_LISTEN: 0.0.0.0:8084
+      REMOTE_CODING_LOCAL_SOCKET: "true"
       # Secrets, device and session hashes, the audit log (see the volume).
       REMOTE_CODING_DATA: /data
       HOME: /tmp
@@ -68,3 +76,9 @@ services:
       # log outlive the container. `make up` creates it with mode 700; the
       # daemon refuses to start if others can read it.
       - ${HOME}/.local/share/remote-coding:/data
+
+networks:
+  # Created by `make up` (and by my-server's proxy) if missing: it outlives
+  # both composes.
+  proxy_net:
+    external: true

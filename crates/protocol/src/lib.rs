@@ -192,6 +192,31 @@ pub struct SessionStatus {
     pub state: SessionState,
     /// While sign-in is blocked after too many failures: seconds left.
     pub locked_seconds: Option<u32>,
+    /// The other way into this PC, when it has one: the PWA offers to
+    /// switch to it.
+    pub other_way: Option<WayIn>,
+}
+
+/// A way into the PC from the phone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WayIn {
+    /// Which one.
+    pub kind: Way,
+    /// Where the PWA is at that way.
+    pub url: String,
+}
+
+/// The ways into the PC. Each is its own web origin, so the phone pairs
+/// and signs in on each separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum Way {
+    /// Through `adb reverse`, at `http://localhost:8084` on the phone.
+    Local,
+    /// Through the domain: Cloudflare Access and the tunnel.
+    Domain,
 }
 
 /// The steps from a new phone to the screen.
@@ -325,10 +350,18 @@ mod tests {
         let status = SessionStatus {
             state: SessionState::TotpMissing,
             locked_seconds: None,
+            other_way: Some(WayIn {
+                kind: Way::Local,
+                url: "http://localhost:8084".into(),
+            }),
         };
         assert_eq!(
             serde_json::to_value(status).unwrap(),
-            json!({"state": "totp_missing", "locked_seconds": null})
+            json!({
+                "state": "totp_missing",
+                "locked_seconds": null,
+                "other_way": {"kind": "local", "url": "http://localhost:8084"},
+            })
         );
         let error = ApiError {
             error: ApiErrorKind::Locked,

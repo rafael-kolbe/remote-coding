@@ -14,7 +14,7 @@
 //! [`guard`]: super::guard
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::State,
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
@@ -22,7 +22,7 @@ use axum::{
 use protocol::{ApiError, ApiErrorKind, CodeRequest, SessionState, SessionStatus};
 
 use super::AppState;
-use crate::auth::{self, AuthError, SESSION_SECONDS, SessionInfo};
+use crate::auth::{self, AuthError, SESSION_SECONDS, SessionInfo, access::AccessIdentity};
 
 /// Cookie with the device token.
 pub(crate) const DEVICE_COOKIE: &str = "rc_device";
@@ -76,6 +76,7 @@ pub(crate) async fn status(
     Json(SessionStatus {
         state: session_state,
         locked_seconds: state.auth.locked_for(now).map(saturating_u32),
+        other_way: state.other_way.clone(),
     })
 }
 
@@ -98,9 +99,11 @@ pub(crate) async fn pair(
     }
 }
 
-/// `POST /api/login`.
+/// `POST /api/login`. Through the tunnel, the audit log also gets who
+/// Access let through.
 pub(crate) async fn login(
     State(state): State<AppState>,
+    identity: Option<Extension<AccessIdentity>>,
     headers: HeaderMap,
     Json(request): Json<CodeRequest>,
 ) -> Response {
@@ -108,14 +111,25 @@ pub(crate) async fn login(
         .auth
         .login(cookie(&headers, DEVICE_COOKIE), &request.code, auth::now())
     {
-        Ok((token, _)) => (
-            StatusCode::NO_CONTENT,
-            [(
-                header::SET_COOKIE,
-                set_cookie(SESSION_COOKIE, token.as_str(), SESSION_SECONDS, "/"),
-            )],
-        )
-            .into_response(),
+        Ok((token, session)) => {
+            if let Some(Extension(identity)) = identity {
+                state.auth.audit().record(
+                    "access_login",
+                    serde_json::json!({
+                        "device": session.device.as_str(),
+                        "email": identity.email,
+                    }),
+                );
+            }
+            (
+                StatusCode::NO_CONTENT,
+                [(
+                    header::SET_COOKIE,
+                    set_cookie(SESSION_COOKIE, token.as_str(), SESSION_SECONDS, "/"),
+                )],
+            )
+                .into_response()
+        }
         Err(error) => refusal(&error),
     }
 }

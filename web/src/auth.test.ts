@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AuthApi, type Fetch, endMessage, pairCodeFrom, refusalMessage, stepMessage } from "./auth";
+import { AuthApi, type Fetch, endMessage, pairCodeFrom, refusalMessage, stepMessage, switchLabel } from "./auth";
 
 function respond(status: number, body: unknown): Promise<Response> {
   return Promise.resolve(new Response(body === undefined ? null : JSON.stringify(body), { status }));
@@ -32,6 +32,11 @@ describe("messages", () => {
     expect(endMessage("revoked")).toContain("revogado");
     expect(endMessage("expired")).toContain("expirou");
   });
+
+  it("name the way a switch leads to", () => {
+    expect(switchLabel("local")).toContain("adb");
+    expect(switchLabel("domain")).toContain("domínio");
+  });
 });
 
 describe("AuthApi", () => {
@@ -61,7 +66,7 @@ describe("AuthApi", () => {
   });
 
   it("reads the session status", async () => {
-    const api = new AuthApi(() => respond(200, { state: "sign_in", locked_seconds: null }));
-    expect(await api.status()).toEqual({ state: "sign_in", locked_seconds: null });
+    const api = new AuthApi(() => respond(200, { state: "sign_in", locked_seconds: null, other_way: null }));
+    expect(await api.status()).toEqual({ state: "sign_in", locked_seconds: null, other_way: null });
   });
 });

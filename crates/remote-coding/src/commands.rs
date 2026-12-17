@@ -55,10 +55,12 @@ fn daemon_reply(request: &Request) -> Result<Reply, Box<dyn Error>> {
     }
 }
 
-/// `remote-coding pair`.
-pub(crate) fn pair(name: &str) -> Outcome {
+/// `remote-coding pair`: through the domain, or through `adb reverse` if
+/// `local`.
+pub(crate) fn pair(name: &str, local: bool) -> Outcome {
     let Reply::Pairing { url, expires_in } = daemon_reply(&Request::Pair {
         name: name.to_owned(),
+        local,
     })?
     else {
         return Err("unexpected answer from the daemon".into());
@@ -66,6 +68,9 @@ pub(crate) fn pair(name: &str) -> Outcome {
     println!("{}", qr(&url)?);
     println!("Scan this with the phone's camera (valid for {expires_in} s, one phone):");
     println!("{url}");
+    if local {
+        println!("The phone must be on adb reverse to this PC first (make adb).");
+    }
     println!("Then sign in with a code from the authenticator app.");
     Ok(())
 }

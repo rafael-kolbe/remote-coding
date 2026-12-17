@@ -6,6 +6,7 @@ import type { ApiError } from "./protocol/ApiError";
 import type { EndReason } from "./protocol/EndReason";
 import type { SessionState } from "./protocol/SessionState";
 import type { SessionStatus } from "./protocol/SessionStatus";
+import type { Way } from "./protocol/Way";
 
 /** The part of fetch these calls use; a fake in tests. */
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -30,6 +31,17 @@ export function stepMessage(state: SessionState): string | null {
       return "Digite o código do app autenticador.";
     case "ready":
       return null;
+  }
+}
+
+/** The label of the switch to the other way into the PC. Each way is its
+ * own origin, so the phone pairs on each once. */
+export function switchLabel(to: Way): string {
+  switch (to) {
+    case "local":
+      return "Conectar local (adb)";
+    case "domain":
+      return "Conectar pelo domínio";
   }
 }
 

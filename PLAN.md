@@ -163,10 +163,8 @@ Segredos (TOTP, hashes de token, chave de sessão) em
   `adb pair` uma vez, depois `adb connect IP:porta` e o `reverse`), sem cabo
   e sem expor a porta na rede local. A porta do `connect` muda quando a
   depuração sem fio é religada.
-- **Do nginx ao daemon:** o nginx está em container na `proxy_net` e o daemon no
-  host. Previsto: `extra_hosts: host.docker.internal:host-gateway` no nginx e o
-  daemon escutando também no IP da bridge Docker (nunca `0.0.0.0`). Decidido na
-  fase 4.
+- **Do nginx ao daemon:** os dois em container, na `proxy_net`; o nginx manda
+  para `remote-coding:8084`. Sem porta publicada no PC.
 - **Rota:** subdomínio novo no túnel + `nginx/conf.d/13-remote.conf` com
   WebSocket.
 - **Tela pelo túnel:** WebSocket, não WebRTC — o túnel do cloudflared não passa
@@ -207,7 +205,7 @@ Cada fase termina com tudo testado, documentado e `make check` verde.
   tela inteira ↔ 100%. Clique duplo no PC: botão "2×" da barra (o próximo
   toque vira clique duplo). Barra: teclado, 2×, Esc, Super, tela inteira.
 
-### Fase 3 — Autenticação e segurança ✅ (falta o teu TOTP e o pareamento no celular)
+### Fase 3 — Autenticação e segurança ✅
 - Pareamento por QR, TOTP, tokens de dispositivo, revogação com desconexão,
   limite de tentativas, sessões com expiração, ver ≠ controlar, auditoria,
   kill switch.
@@ -221,10 +219,22 @@ Cada fase termina com tudo testado, documentado e `make check` verde.
 - Kill switch: `make down` (decidido: sem atalho global); no celular, o botão
   ⏻ encerra a própria sessão.
 
-### Fase 4 — Acesso externo e sempre ligado
+### Fase 4 — Acesso externo ✅ (v1.0.0; falta só o teu primeiro login pelo domínio no celular)
+- **Ligar / desligar:** `make online` / `make offline` no remote-coding; para
+  o domínio, também `make up-d` / `make down` no `my-server` (o proxy).
 - JWT do Access, rota no túnel, server block no nginx,
   `docs/cloudflare-access.md`, serviços `systemd --user` (daemon e
   `claude remote-control`).
+- Duas entradas, escolhidas no menu ⋯ do app: **domínio**
+  (`https://remote.shiraori-games.com`, Access → túnel → nginx →
+  `remote-coding:8084` na `proxy_net`, JWT conferido em toda requisição) e
+  **local** (`http://localhost:8084` no celular → `make adb` →
+  `local.sock` na pasta de dados). Cada uma é uma origem: pareia uma vez
+  cada (`make pair`, `make pair LOCAL=1`).
+- Testado com fakes: tokens válidos, forjados, de outra aplicação, de outro
+  time, expirados, sem assinatura; outro host com token válido; socket
+  local; daemon que se recusa a subir sem Access fora do loopback; ping a
+  cada 30 s com a tela parada.
 
 ### Fase 5 — Refinamentos
 - H.264 via WebCodecs, multi-monitor, destaque das ações do Claude na tela,
@@ -265,6 +275,14 @@ iguais: nada das fases 1–4 se perde.
 | Comandos do PC falam com o daemon por socket unix na pasta de dados | Revogar precisa derrubar as conexões abertas, que só o daemon tem; a pasta `700` faz do socket algo só do usuário, nunca pela rede. |
 | Auditoria nunca grava texto digitado, só o tamanho | Senhas do PC passam por ali (teclado do celular e ferramenta `type`); URLs do `open_url` perdem query e fragmento, onde viajam tokens. |
 | JPEG pelo `jpeg-encoder` com SIMD, 4:2:0, até ~30 fps | O encoder do `image` levava 24 ms por quadro 1080p, quase todo o tempo de um quadro; o novo leva 8,5 ms. 4:2:0 mantém o brilho (o texto) inteiro e deixa o arquivo menor. |
+| Subdomínio `remote.shiraori-games.com` | Decidido com o usuário; bate com o `13-remote.conf`. |
+| Container na `proxy_net`, sem porta publicada | O daemon foi para o container na fase 1: o nginx chega pelo nome, sem `host.docker.internal` nem escutar na bridge do host. |
+| TCP fora do loopback só com Access; o daemon se recusa a subir sem ele | Qualquer container da `proxy_net` (football, rpg…) alcança a porta: sem o JWT, só pareamento e TOTP ficariam entre eles e o desktop. |
+| Entrada local por socket unix + `adb reverse … localfilesystem:` | O usuário quer escolher local ou domínio. O JWT só existe passando pelo Cloudflare; um socket na pasta `700` não é alcançável por rede nem por outro container, então dispensar o Access ali não abre nada. |
+| Chaves do Access buscadas no primeiro uso, nova busca no máximo 1×/min | A rede pode não estar de pé no login; chave desconhecida dispara uma busca (o Access troca as chaves), mas ids inventados não fazem o daemon martelar o Cloudflare. |
+| Ping a cada 30 s com a tela parada | O Cloudflare fecha WebSocket ocioso em 100 s. |
+| Manifest com `crossorigin="use-credentials"`; `/api/` fora do service worker | Sem o cookie do Access, o manifest viria a página de login e o app não instalaria; status de sessão em cache mentiria offline. |
+| Nada sobe sozinho: `make online` / `make offline` ligam e desligam o container e o Remote Control juntos; o proxy do `my-server` à parte | Decidido com o usuário: o PC só fica alcançável quando ele quer, mesmo que o Cloudflare ou o e-mail sejam invadidos. A unidade do Remote Control não tem `[Install]` (não dá para habilitar no login); `make offline` sozinho já fecha o subdomínio (o nginx recusa). Remote Control em `~/Projetos`. |
 | Container sem AppArmor (`apparmor=unconfined`) | O perfil padrão do Docker nega toda mensagem D-Bus, e o `systemd-run` precisa dela. Confinar não protege nada: o container já tem o X e o barramento da sessão de propósito. Aprovado pelo usuário. |
 | Tela por WebSocket, não WebRTC | O túnel não passa UDP; funciona igual dentro e fora de casa. |
 | Access + JWT validado + pareamento + TOTP | Defesa em camadas: ver e controlar o desktop é tão sensível quanto o Claude. |
@@ -278,4 +296,6 @@ iguais: nada das fases 1–4 se perde.
 
 ## Em aberto
 
-- Subdomínio final.
+- Compartilhar com o time: cada pessoa roda a própria cópia no próprio PC.
+  Para ficar fácil, um cloudflared opcional no compose do remote-coding
+  (token e AUD no `.env`, sem depender do `my-server`). Fase 5.

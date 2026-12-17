@@ -30,8 +30,10 @@ FROM debian:trixie-slim
 # systemd-run: opened apps, URLs and files are started in the host user's
 # systemd session over the shared session bus (`--launcher host-session`),
 # so they appear on the PC's desktop and not inside this container.
+# ca-certificates: the daemon fetches Cloudflare Access's signing keys over
+# HTTPS and trusts the system's CA store.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends systemd \
+    && apt-get install -y --no-install-recommends systemd ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /usr/local/bin/remote-coding /usr/local/bin/remote-coding
 COPY --from=web /web/dist /usr/share/remote-coding/web

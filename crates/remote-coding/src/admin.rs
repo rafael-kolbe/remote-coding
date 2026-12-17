@@ -9,7 +9,7 @@
 
 use std::{
     io::{self, BufRead as _, BufReader, Write as _},
-    os::unix::{fs::FileTypeExt as _, fs::PermissionsExt as _, net::UnixStream},
+    os::unix::net::UnixStream,
     sync::Arc,
 };
 
@@ -19,7 +19,10 @@ use tokio::{
     net::UnixListener,
 };
 
-use crate::auth::{self, Auth, AuthError, DataDir, DeviceSummary};
+use crate::{
+    auth::{self, Auth, AuthError, DataDir, DeviceSummary},
+    serve::PairUrls,
+};
 
 /// The socket's file name in the data directory.
 const SOCKET: &str = "admin.sock";
@@ -36,6 +39,10 @@ pub(crate) enum Request {
     Pair {
         /// The name to list it under.
         name: String,
+        /// Pair through the local socket (`adb reverse`) instead of the
+        /// domain: each way in is its own web origin, with its own cookies.
+        #[serde(default)]
+        local: bool,
     },
     /// List the paired devices.
     Devices,
@@ -84,41 +91,23 @@ pub(crate) enum Reply {
     },
 }
 
-/// Binds the socket in `dir`. A socket left by a daemon that died is
-/// replaced; one a running daemon answers on is not.
+/// Binds the socket in `dir` (see [`DataDir::bind_socket`]).
 ///
 /// # Errors
 ///
 /// When another daemon is running, the path is not a socket, or binding
 /// fails.
 pub(crate) fn bind(dir: &DataDir) -> io::Result<UnixListener> {
-    let path = dir.file(SOCKET);
-    if let Ok(metadata) = std::fs::symlink_metadata(&path) {
-        if !metadata.file_type().is_socket() {
-            return Err(io::Error::other(format!(
-                "{} exists and is not a socket",
-                path.display()
-            )));
-        }
-        if UnixStream::connect(&path).is_ok() {
-            return Err(io::Error::other(
-                "another remote-coding daemon is running with this data directory",
-            ));
-        }
-        std::fs::remove_file(&path)?;
-    }
-    let listener = UnixListener::bind(&path)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    Ok(listener)
+    dir.bind_socket(SOCKET)
 }
 
-/// Answers requests until the daemon stops.
-pub(crate) async fn serve(listener: UnixListener, auth: Arc<Auth>, public_url: String) {
+/// Answers requests until the daemon stops, pairing phones at `urls`.
+pub(crate) async fn serve(listener: UnixListener, auth: Arc<Auth>, urls: PairUrls) {
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             continue;
         };
-        let (auth, public_url) = (Arc::clone(&auth), public_url.clone());
+        let (auth, urls) = (Arc::clone(&auth), urls.clone());
         tokio::spawn(async move {
             let (reader, mut writer) = stream.into_split();
             let mut line = String::new();
@@ -127,7 +116,7 @@ pub(crate) async fn serve(listener: UnixListener, auth: Arc<Auth>, public_url: S
                 .await
             {
                 Ok(_) => match serde_json::from_str::<Request>(&line) {
-                    Ok(request) => answer(&auth, &public_url, request, auth::now()),
+                    Ok(request) => answer(&auth, &urls, request, auth::now()),
                     Err(error) => Reply::Error {
                         message: format!("unreadable request: {error}"),
                     },
@@ -144,13 +133,25 @@ pub(crate) async fn serve(listener: UnixListener, auth: Arc<Auth>, public_url: S
     }
 }
 
-/// Carries out one request.
-pub(crate) fn answer(auth: &Auth, public_url: &str, request: Request, now: u64) -> Reply {
+/// Carries out one request; pairing uses the way in it asks for, if the
+/// daemon has it.
+pub(crate) fn answer(auth: &Auth, urls: &PairUrls, request: Request, now: u64) -> Reply {
     let error = |error: AuthError| Reply::Error {
         message: error.to_string(),
     };
     match request {
-        Request::Pair { name } => {
+        Request::Pair { name, local } => {
+            // Checked first, so no code is spent on a way that is not there.
+            let way = if local { &urls.local } else { &urls.remote };
+            let Some(base) = way else {
+                return Reply::Error {
+                    message: if local {
+                        "this daemon has no local socket: start it with --local-socket".into()
+                    } else {
+                        "this daemon listens only on the local socket: pair with --local".into()
+                    },
+                };
+            };
             let name: String = name
                 .chars()
                 .filter(|c| !c.is_control())
@@ -165,11 +166,7 @@ pub(crate) fn answer(auth: &Auth, public_url: &str, request: Request, now: u64) 
                 Ok((code, expires)) => Reply::Pairing {
                     // In the fragment: browsers never send it to a server,
                     // so it stays out of every log on the way.
-                    url: format!(
-                        "{}/#pair={}",
-                        public_url.trim_end_matches('/'),
-                        code.as_str()
-                    ),
+                    url: format!("{}/#pair={}", base.trim_end_matches('/'), code.as_str()),
                     expires_in: expires.saturating_sub(now),
                 },
                 Err(failure) => error(failure),
@@ -216,7 +213,7 @@ pub(crate) fn request(dir: &DataDir, request: &Request) -> io::Result<Reply> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, os::unix::fs::PermissionsExt as _};
 
     use super::*;
     use crate::auth::{TOTP_FILE, TotpFile, TotpSecret};
@@ -232,24 +229,64 @@ mod tests {
     fn pairing_answers_a_url_with_the_code_in_the_fragment() {
         let (_root, dir) = data_dir();
         let auth = Auth::open(dir, true).unwrap();
+        let urls = PairUrls {
+            remote: Some("https://remote.example/".into()),
+            local: None,
+        };
         let Reply::Pairing { url, expires_in } = answer(
             &auth,
-            "http://localhost:8084/",
+            &urls,
             Request::Pair {
                 name: "pixel\u{7}".into(),
+                local: false,
             },
             1000,
         ) else {
             panic!("not a pairing reply");
         };
         assert_eq!(expires_in, auth::PAIRING_SECONDS);
-        let code = url.strip_prefix("http://localhost:8084/#pair=").unwrap();
+        let code = url.strip_prefix("https://remote.example/#pair=").unwrap();
         auth.pair(code, 1001).unwrap();
         assert_eq!(
             auth.devices()[0].name,
             "pixel",
             "control characters dropped"
         );
+    }
+
+    #[test]
+    fn pairs_through_the_way_asked_for_and_only_one_the_daemon_has() {
+        let (_root, dir) = data_dir();
+        let auth = Auth::open(dir, true).unwrap();
+        let pair = |urls: &PairUrls, local| {
+            answer(
+                &auth,
+                urls,
+                Request::Pair {
+                    name: "pixel".into(),
+                    local,
+                },
+                1000,
+            )
+        };
+        let both = PairUrls {
+            remote: Some("https://remote.example".into()),
+            local: Some("http://localhost:8084".into()),
+        };
+        let Reply::Pairing { url, .. } = pair(&both, true) else {
+            panic!("no local pairing");
+        };
+        assert!(url.starts_with("http://localhost:8084/#pair="), "{url}");
+        let local_only = PairUrls {
+            remote: None,
+            ..both.clone()
+        };
+        assert!(matches!(pair(&local_only, false), Reply::Error { .. }));
+        let remote_only = PairUrls {
+            local: None,
+            ..both
+        };
+        assert!(matches!(pair(&remote_only, true), Reply::Error { .. }));
     }
 
     #[test]
@@ -266,23 +303,29 @@ mod tests {
         let auth = Auth::open(dir, true).unwrap();
         let (code, _) = auth.start_pairing("a", 0).unwrap();
         auth.pair(code.as_str(), 0).unwrap();
-        let Reply::Devices { devices } = answer(&auth, "", Request::Devices, 0) else {
+        let Reply::Devices { devices } = answer(&auth, &PairUrls::default(), Request::Devices, 0)
+        else {
             panic!("not a device list");
         };
         assert_eq!(devices.len(), 1);
         let id = devices[0].id.clone();
         assert!(matches!(
-            answer(&auth, "", Request::Revoke { id: id.clone() }, 0),
+            answer(
+                &auth,
+                &PairUrls::default(),
+                Request::Revoke { id: id.clone() },
+                0
+            ),
             Reply::Revoked { .. }
         ));
         assert!(matches!(
-            answer(&auth, "", Request::Revoke { id }, 0),
+            answer(&auth, &PairUrls::default(), Request::Revoke { id }, 0),
             Reply::Error { .. }
         ));
         assert_eq!(
             answer(
                 &auth,
-                "",
+                &PairUrls::default(),
                 Request::Control {
                     allowed: Some(false)
                 },
@@ -291,7 +334,12 @@ mod tests {
             Reply::Control { allowed: false }
         );
         assert_eq!(
-            answer(&auth, "", Request::Control { allowed: None }, 0),
+            answer(
+                &auth,
+                &PairUrls::default(),
+                Request::Control { allowed: None },
+                0
+            ),
             Reply::Control { allowed: false }
         );
     }
@@ -303,7 +351,7 @@ mod tests {
         let listener = bind(&dir).unwrap();
         let mode = fs::metadata(dir.file(SOCKET)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
-        tokio::spawn(serve(listener, auth, "http://x".into()));
+        tokio::spawn(serve(listener, auth, PairUrls::default()));
         let reply = tokio::task::spawn_blocking(move || request(&dir, &Request::Devices))
             .await
             .unwrap()

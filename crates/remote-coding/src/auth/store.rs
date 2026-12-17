@@ -6,7 +6,10 @@
 use std::{
     fs::{self, DirBuilder, OpenOptions},
     io::{self, Write as _},
-    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _},
+    os::unix::{
+        fs::{DirBuilderExt as _, FileTypeExt as _, OpenOptionsExt as _, PermissionsExt as _},
+        net::UnixStream,
+    },
     path::{Path, PathBuf},
 };
 
@@ -106,6 +109,36 @@ impl DataDir {
         // One write: lines from the daemon and the MCP server, appending
         // at the same time, do not interleave.
         file.write_all(format!("{line}\n").as_bytes())
+    }
+
+    /// Binds a unix socket in the directory, mode `600`: only the PC's user
+    /// can connect to it, and nothing on the network can. A socket left by
+    /// a daemon that died is replaced; one a running daemon answers on is
+    /// not. Needs a tokio runtime.
+    ///
+    /// # Errors
+    ///
+    /// When another daemon is running, the path is not a socket, or binding
+    /// fails.
+    pub(crate) fn bind_socket(&self, name: &str) -> io::Result<tokio::net::UnixListener> {
+        let path = self.file(name);
+        if let Ok(metadata) = fs::symlink_metadata(&path) {
+            if !metadata.file_type().is_socket() {
+                return Err(io::Error::other(format!(
+                    "{} exists and is not a socket",
+                    path.display()
+                )));
+            }
+            if UnixStream::connect(&path).is_ok() {
+                return Err(io::Error::other(
+                    "another remote-coding daemon is running with this data directory",
+                ));
+            }
+            fs::remove_file(&path)?;
+        }
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        Ok(listener)
     }
 }
 

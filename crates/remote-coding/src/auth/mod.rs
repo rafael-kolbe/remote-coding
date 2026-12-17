@@ -13,6 +13,7 @@
 //!
 //! Every method takes the time as unix seconds, so the tests can move it.
 
+pub(crate) mod access;
 mod audit;
 mod store;
 mod token;

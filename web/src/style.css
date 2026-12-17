@@ -211,3 +211,17 @@ body.typing #menu {
 #drag-mode.on .drag-icon {
   display: block;
 }
+
+#menu a,
+#auth-switch-way {
+  display: block;
+  padding: 10px 12px;
+  color: #8cf;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+#menu a[hidden],
+#auth-switch-way[hidden] {
+  display: none;
+}

@@ -6,7 +6,13 @@
 //! WebSocket hijacking), and a page on a domain that resolves to 127.0.0.1
 //! could do it with a matching origin (DNS rebinding). Checking `Host`
 //! defeats the second; checking `Origin` against `Host` the first.
+//!
+//! Behind the tunnel, the gate also demands Cloudflare Access's token on
+//! every request (see [`crate::auth::access`]).
 
+use std::sync::Arc;
+
+use crate::auth::access::{self, Verifier};
 use axum::{
     extract::{Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -19,7 +25,12 @@ use axum::{
 pub(crate) struct AllowedHosts(Vec<String>);
 
 impl AllowedHosts {
-    /// The loopback names, plus `extra` (the public name, from phase 4).
+    /// Only `host`: the public name, behind the tunnel.
+    pub(crate) fn only(host: &str) -> Self {
+        Self(vec![host.to_ascii_lowercase()])
+    }
+
+    /// The loopback names, plus `extra`.
     pub(crate) fn loopback_and(extra: &[String]) -> Self {
         let mut hosts: Vec<String> = ["localhost", "127.0.0.1", "[::1]"]
             .into_iter()
@@ -69,16 +80,60 @@ pub(crate) fn admits(allowed: &AllowedHosts, headers: &HeaderMap) -> Result<(), 
     Ok(())
 }
 
-/// Middleware: refuses requests [`admits`] rejects, and adds the headers
-/// that keep the PWA from being framed (a page could otherwise overlay it
-/// and steer taps) or from loading anything but itself.
-pub(crate) async fn guard(
-    State(allowed): State<AllowedHosts>,
-    request: Request,
-    next: Next,
-) -> Response {
-    if let Err(reason) = admits(&allowed, request.headers()) {
+/// What one way in demands of every request.
+#[derive(Clone)]
+pub(crate) struct Gate {
+    allowed: AllowedHosts,
+    access: Option<Arc<Verifier>>,
+}
+
+impl Gate {
+    /// Host and origin checks only: loopback and the local socket.
+    pub(crate) const fn open(allowed: AllowedHosts) -> Self {
+        Self {
+            allowed,
+            access: None,
+        }
+    }
+
+    /// Host and origin checks, and a valid Access token: the tunnel.
+    pub(crate) const fn access(allowed: AllowedHosts, verifier: Arc<Verifier>) -> Self {
+        Self {
+            allowed,
+            access: Some(verifier),
+        }
+    }
+}
+
+/// Middleware: refuses requests [`admits`] rejects or, behind the tunnel,
+/// without a valid Access token, and adds the headers that keep the PWA
+/// from being framed (a page could otherwise overlay it and steer taps) or
+/// from loading anything but itself. Who Access let through goes into the
+/// request's extensions, for the audit log.
+pub(crate) async fn guard(State(gate): State<Gate>, mut request: Request, next: Next) -> Response {
+    if let Err(reason) = admits(&gate.allowed, request.headers()) {
         return (StatusCode::FORBIDDEN, reason).into_response();
+    }
+    if let Some(verifier) = &gate.access {
+        let token = request
+            .headers()
+            .get(access::JWT_HEADER)
+            .and_then(|value| value.to_str().ok());
+        match verifier.verify(token).await {
+            Ok(identity) => {
+                request.extensions_mut().insert(identity);
+            }
+            Err(error) => {
+                // Access stops strangers at Cloudflare: a refusal here means
+                // something reached the daemon around it. Never the token.
+                eprintln!(
+                    "remote-coding: refused {} {}: {error}",
+                    request.method(),
+                    request.uri().path()
+                );
+                return (StatusCode::FORBIDDEN, "Cloudflare Access required").into_response();
+            }
+        }
     }
     let mut response = next.run(request).await;
     let headers = response.headers_mut();

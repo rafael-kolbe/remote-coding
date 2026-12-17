@@ -21,8 +21,14 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest as _, http::HeaderValue},
 };
 
-use super::{AllowedHosts, Desktop, router};
-use crate::auth::{self, Auth, DataDir, TOTP_FILE, TotpFile, TotpSecret};
+use super::{
+    AllowedHosts, Desktop, Entrance, Gate, LOCAL_URL, Options, PairUrls, entrances, router,
+};
+use crate::auth::{
+    self, Auth, DataDir, TOTP_FILE, TotpFile, TotpSecret,
+    access::{AccessConfig, testing as access},
+};
+use protocol::{Way, WayIn};
 
 type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -48,8 +54,49 @@ impl Daemon {
         daemon
     }
 
-    /// A daemon with no paired device, and a TOTP secret only if `totp`.
+    /// A daemon on loopback (no Access) with no paired device, and a TOTP
+    /// secret only if `totp`.
     async fn bare(width: u32, height: u32, totp: bool) -> Self {
+        Self::build(
+            width,
+            height,
+            totp,
+            Gate::open(AllowedHosts::loopback_and(&[])),
+            None,
+        )
+        .await
+    }
+
+    /// A signed-in daemon as behind the tunnel: only `remote.example`, only
+    /// with an Access token, offering the local way in.
+    async fn behind_access() -> Self {
+        let mut daemon = Self::behind_access_signed_out().await;
+        daemon.sign_in();
+        daemon
+    }
+
+    /// [`Daemon::behind_access`] with no phone paired yet.
+    async fn behind_access_signed_out() -> Self {
+        Self::build(
+            320,
+            240,
+            true,
+            Gate::access(AllowedHosts::only(TUNNEL_HOST), access::verifier()),
+            Some(WayIn {
+                kind: Way::Local,
+                url: LOCAL_URL.into(),
+            }),
+        )
+        .await
+    }
+
+    async fn build(
+        width: u32,
+        height: u32,
+        totp: bool,
+        gate: Gate,
+        other_way: Option<WayIn>,
+    ) -> Self {
         let desktop = Arc::new(FakeDesktop::new(Rect::new(
             Point::new(0, 0),
             Size::new(width, height).unwrap(),
@@ -82,7 +129,8 @@ impl Daemon {
             },
             Arc::clone(&auth),
             web.path().to_owned(),
-            AllowedHosts::loopback_and(&[]),
+            gate,
+            other_way,
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -810,4 +858,256 @@ async fn a_button_left_down_is_released_when_control_is_switched_off() {
         .filter(|event| matches!(event, InputEvent::Button(_, Press::Up)))
         .count();
     assert_eq!(ups, 1);
+}
+
+/// The public host name of [`Daemon::behind_access`].
+const TUNNEL_HOST: &str = "remote.example";
+
+/// The status line of a raw response.
+fn status_line(response: &str) -> &str {
+    response.lines().next().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn behind_the_tunnel_every_request_needs_an_access_token() {
+    let daemon = Daemon::behind_access().await;
+    let origin = format!("https://{TUNNEL_HOST}");
+    let token = access::token();
+    let forged = access::sign_as(&access::ATTACKER, "trusted-kid", &access::claims());
+    for path in ["/", "/api/session", "/ws"] {
+        for (what, headers) in [
+            ("no token", vec![("Origin", origin.as_str())]),
+            (
+                "forged token",
+                vec![
+                    ("Origin", origin.as_str()),
+                    ("Cf-Access-Jwt-Assertion", forged.as_str()),
+                ],
+            ),
+        ] {
+            let response = daemon.http("GET", path, TUNNEL_HOST, &headers, "").await;
+            assert!(
+                status_line(&response).contains("403"),
+                "{path}, {what}: {response}"
+            );
+        }
+    }
+    let headers = [("Cf-Access-Jwt-Assertion", token.as_str())];
+    let page = daemon.http("GET", "/", TUNNEL_HOST, &headers, "").await;
+    assert!(status_line(&page).contains("200"), "{page}");
+    // A valid token does not make other host names acceptable.
+    for host in ["localhost:8084", "evil.example"] {
+        let response = daemon.http("GET", "/", host, &headers, "").await;
+        assert!(status_line(&response).contains("403"), "{host}: {response}");
+    }
+}
+
+#[tokio::test]
+async fn behind_the_tunnel_a_signed_in_phone_streams_and_is_offered_the_local_way() {
+    let daemon = Daemon::behind_access().await;
+    let token = access::token();
+    let status = daemon
+        .http(
+            "GET",
+            "/api/session",
+            TUNNEL_HOST,
+            &[("Cf-Access-Jwt-Assertion", token.as_str())],
+            "",
+        )
+        .await;
+    let status = body(&status);
+    assert_eq!(
+        status["other_way"],
+        json!({"kind": "local", "url": "http://localhost:8084"})
+    );
+    let mut request = format!("ws://127.0.0.1:{}/ws", daemon.port)
+        .into_client_request()
+        .unwrap();
+    let headers = request.headers_mut();
+    headers.insert("Host", HeaderValue::from_static(TUNNEL_HOST));
+    headers.insert("Origin", HeaderValue::from_static("https://remote.example"));
+    headers.insert(
+        "Cf-Access-Jwt-Assertion",
+        HeaderValue::from_str(&token).unwrap(),
+    );
+    headers.insert(
+        "Cookie",
+        HeaderValue::from_str(&format!("rc_session={}", daemon.session.clone().unwrap())).unwrap(),
+    );
+    let (mut client, _) = connect_async(request).await.unwrap();
+    assert!(next_control(&mut client).await);
+}
+
+#[tokio::test]
+async fn sign_ins_through_the_tunnel_audit_who_access_let_through() {
+    let daemon = Daemon::behind_access_signed_out().await;
+    let now = auth::now();
+    let (code, _) = daemon.auth.start_pairing("pixel", now).unwrap();
+    let (device, _) = daemon.auth.pair(code.as_str(), now).unwrap();
+    let token = access::token();
+    let cookie = format!("rc_device={}", device.as_str());
+    let response = daemon
+        .http(
+            "POST",
+            "/api/login",
+            TUNNEL_HOST,
+            &[
+                ("Origin", "https://remote.example"),
+                ("Cf-Access-Jwt-Assertion", token.as_str()),
+                ("Cookie", cookie.as_str()),
+            ],
+            &format!(r#"{{"code":"{}"}}"#, daemon.code()),
+        )
+        .await;
+    assert!(status_line(&response).contains("204"), "{response}");
+    let log = fs::read_to_string(daemon.data.path().join("audit.jsonl")).unwrap();
+    let event = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|event| event["event"] == "access_login")
+        .unwrap();
+    assert_eq!(event["email"], "me@example.com");
+}
+
+#[tokio::test]
+async fn the_local_socket_serves_loopback_names_only_and_offers_the_domain() {
+    let data = tempfile::tempdir().unwrap();
+    fs::set_permissions(data.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let dir = DataDir::open(data.path()).unwrap();
+    let web = tempfile::tempdir().unwrap();
+    fs::write(web.path().join("index.html"), "pwa").unwrap();
+    let desktop = Arc::new(FakeDesktop::new(Rect::new(
+        Point::new(0, 0),
+        Size::new(320, 240).unwrap(),
+    )));
+    let app = router(
+        Desktop {
+            screen: desktop.clone(),
+            input: desktop,
+        },
+        Arc::new(Auth::open(dir.clone(), true).unwrap()),
+        web.path().to_owned(),
+        Gate::open(AllowedHosts::loopback_and(&[])),
+        Some(WayIn {
+            kind: Way::Domain,
+            url: "https://remote.example".into(),
+        }),
+    );
+    let listener = dir.bind_socket(super::LOCAL_SOCKET).unwrap();
+    let path = dir.file(super::LOCAL_SOCKET);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let get = |host: &'static str| {
+        let path = path.clone();
+        async move {
+            let mut stream = tokio::net::UnixStream::connect(path).await.unwrap();
+            let request =
+                format!("GET /api/session HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).await.unwrap();
+            response
+        }
+    };
+    let response = get("localhost:8084").await;
+    let status = body(&response);
+    assert_eq!(status["other_way"]["kind"], "domain");
+    assert!(status_line(&get("remote.example").await).contains("403"));
+}
+
+fn options(listen: Option<&str>, local_socket: bool, access: bool, public_url: &str) -> Options {
+    Options {
+        listen: listen.map(|listen| listen.parse().unwrap()),
+        local_socket,
+        web_dir: "web/dist".into(),
+        public_url: public_url.into(),
+        access: access.then(|| AccessConfig::new(access::TEAM, access::AUDIENCE).unwrap()),
+    }
+}
+
+#[test]
+fn tcp_beyond_loopback_is_refused_without_access() {
+    for listen in ["0.0.0.0:8084", "172.18.0.5:8084", "[::]:8084"] {
+        let error =
+            entrances(&options(Some(listen), true, false, "http://localhost:8084")).unwrap_err();
+        assert!(error.contains("Cloudflare Access"), "{listen}: {error}");
+    }
+    assert!(
+        entrances(&options(None, false, false, "")).is_err(),
+        "nothing to listen on"
+    );
+}
+
+#[test]
+fn behind_access_the_public_url_must_be_a_bare_https_host() {
+    for url in [
+        "http://remote.example",
+        "https://",
+        "https://remote.example/path",
+        "https://user@remote.example",
+        "remote.example",
+    ] {
+        assert!(
+            entrances(&options(Some("0.0.0.0:8084"), false, true, url)).is_err(),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn the_ways_in_and_where_each_pairs() {
+    let both = options(Some("0.0.0.0:8084"), true, true, "https://Remote.Example/");
+    let ways = entrances(&both).unwrap();
+    assert_eq!(
+        ways,
+        [
+            Entrance::Tunnel {
+                listen: "0.0.0.0:8084".parse().unwrap(),
+                host: "remote.example".into(),
+                access: AccessConfig::new(access::TEAM, access::AUDIENCE).unwrap(),
+            },
+            Entrance::Local,
+        ]
+    );
+    assert_eq!(
+        PairUrls::of(&ways, &both.public_url),
+        PairUrls {
+            remote: Some("https://Remote.Example".into()),
+            local: Some(LOCAL_URL.into()),
+        }
+    );
+    let development = options(
+        Some("127.0.0.1:8084"),
+        false,
+        false,
+        "http://localhost:8084",
+    );
+    assert_eq!(
+        entrances(&development).unwrap(),
+        [Entrance::Loopback {
+            listen: "127.0.0.1:8084".parse().unwrap()
+        }]
+    );
+    let local_only = options(None, true, false, "");
+    assert_eq!(entrances(&local_only).unwrap(), [Entrance::Local]);
+    assert_eq!(PairUrls::of(&[Entrance::Local], "").remote, None);
+}
+
+#[tokio::test]
+async fn a_still_screen_keeps_the_stream_alive_with_pings() {
+    let daemon = Daemon::start(320, 240).await;
+    let mut client = daemon.connect().await;
+    next_frame(&mut client).await;
+    let ping = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(Message::Ping(_)) = next_within(&mut client, Duration::from_secs(5)).await {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(ping.is_ok(), "no ping while the screen stood still");
 }

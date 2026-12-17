@@ -7,7 +7,10 @@
          on-screen keyboard shrinks the page instead of covering it. -->
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="theme-color" content="#000000" />
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- With the cookies: behind Cloudflare Access, a manifest fetched
+         without them would get the Access login page, and the app could not
+         be installed. -->
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <title>remote-coding</title>
@@ -29,6 +32,7 @@
           placeholder="000000" aria-label="Código do app autenticador" required />
         <button type="submit">Entrar</button>
       </form>
+      <a id="auth-switch-way" hidden></a>
     </section>
     <nav id="toolbar">
       <!-- Signing out sits behind a menu: one stray tap must not end the
@@ -36,6 +40,7 @@
       <div id="menu-wrap">
         <button id="menu-button" type="button" title="Menu" aria-label="Menu" aria-haspopup="menu" aria-expanded="false">⋯</button>
         <div id="menu" role="menu" hidden>
+          <a id="switch-way" role="menuitem" hidden></a>
           <button id="logout" type="button" role="menuitem">Sair</button>
         </div>
       </div>

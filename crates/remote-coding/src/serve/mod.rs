@@ -14,6 +14,12 @@
 //! reaching it at all. A connection ends when its session is revoked,
 //! signed out or expires; direct control can be switched off on the PC
 //! while viewing goes on.
+//!
+//! The phone comes in one of two ways (an [`Entrance`] each): through the
+//! domain (Cloudflare Access, the tunnel, nginx, then TCP on the Docker
+//! network), where every request must carry Access's token; or locally,
+//! through `adb reverse` into a unix socket in the data directory, which
+//! nothing on the network can reach.
 
 mod api;
 mod control;
@@ -24,7 +30,7 @@ mod tests;
 
 use std::{
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -42,14 +48,17 @@ use axum::{
 };
 use desktop::{Frame, ImageFormat, InputSink, ScaledView, ScreenSource, Size};
 use futures_util::{SinkExt as _, StreamExt as _, stream::SplitSink};
-use protocol::{ClientMessage, EndReason, MAX_TEXT_CHARS, ServerMessage};
+use protocol::{ClientMessage, EndReason, MAX_TEXT_CHARS, ServerMessage, Way, WayIn};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 use tower_http::services::ServeDir;
 
-use crate::auth::{self, Auth, SessionInfo};
+use crate::auth::{
+    self, Auth, DataDir, SessionInfo,
+    access::{AccessConfig, HttpKeys, Verifier},
+};
 
-pub(crate) use guard::AllowedHosts;
+pub(crate) use guard::{AllowedHosts, Gate};
 use pacer::Pacer;
 
 /// The largest WebSocket message read from the phone: the longest text
@@ -68,6 +77,8 @@ pub(crate) struct Desktop {
 pub(crate) struct AppState {
     desktop: Desktop,
     auth: Arc<Auth>,
+    /// The other way into the PC, offered by the PWA.
+    other_way: Option<WayIn>,
 }
 
 /// How a connection wants its frames.
@@ -100,14 +111,15 @@ impl StreamConfig {
     }
 }
 
-/// Builds the daemon's routes: `/ws` for the stream, `/api/` for signing
-/// in, the PWA's files from `web_dir` for everything else, with a
-/// [`cache_policy`], all behind the [`guard`].
+/// Builds the routes of one way in: `/ws` for the stream, `/api/` for
+/// signing in, the PWA's files from `web_dir` for everything else, with a
+/// [`cache_policy`], all behind the [`guard`] with `gate`.
 pub(crate) fn router(
     desktop: Desktop,
     auth: Arc<Auth>,
     web_dir: PathBuf,
-    allowed: AllowedHosts,
+    gate: Gate,
+    other_way: Option<WayIn>,
 ) -> Router {
     Router::new()
         .route("/ws", get(upgrade))
@@ -115,10 +127,14 @@ pub(crate) fn router(
         .route("/api/pair", post(api::pair))
         .route("/api/login", post(api::login))
         .route("/api/logout", post(api::logout))
-        .with_state(AppState { desktop, auth })
+        .with_state(AppState {
+            desktop,
+            auth,
+            other_way,
+        })
         .fallback_service(ServeDir::new(web_dir))
         .layer(middleware::from_fn(cache_policy))
-        .layer(middleware::from_fn_with_state(allowed, guard::guard))
+        .layer(middleware::from_fn_with_state(gate, guard::guard))
 }
 
 /// Where the PWA's hashed build files live: a new build has new names.
@@ -143,16 +159,122 @@ async fn cache_policy(request: Request, next: Next) -> Response {
     response
 }
 
+/// Where the PWA is on the phone when it comes through `adb reverse`
+/// (`adb reverse tcp:8084 localfilesystem:…/local.sock`).
+pub(crate) const LOCAL_URL: &str = "http://localhost:8084";
+
+/// The local socket's file name in the data directory.
+pub(crate) const LOCAL_SOCKET: &str = "local.sock";
+
 /// How `remote-coding serve` was asked to run.
 pub(crate) struct Options {
-    /// Address to listen on.
-    pub(crate) listen: SocketAddr,
+    /// TCP address to listen on, if any.
+    pub(crate) listen: Option<SocketAddr>,
+    /// Whether to listen on the local socket too, for `adb reverse`.
+    pub(crate) local_socket: bool,
     /// The built PWA.
     pub(crate) web_dir: PathBuf,
-    /// Host names allowed besides loopback.
-    pub(crate) allow_hosts: Vec<String>,
-    /// The PWA's address, for pairing QR codes.
+    /// The PWA's address through the domain (or on loopback, without
+    /// Access), for pairing QR codes and the host the tunnel's requests
+    /// name.
     pub(crate) public_url: String,
+    /// The Access application that guards the TCP address.
+    pub(crate) access: Option<AccessConfig>,
+}
+
+/// One way in, and what it demands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Entrance {
+    /// TCP behind the tunnel: Access's token on every request, and only
+    /// the public host name.
+    Tunnel {
+        /// Where to listen (the Docker network, in the container).
+        listen: SocketAddr,
+        /// The public host name.
+        host: String,
+        /// The Access application.
+        access: AccessConfig,
+    },
+    /// TCP on loopback without Access: running outside the container.
+    Loopback {
+        /// Where to listen.
+        listen: SocketAddr,
+    },
+    /// The unix socket in the data directory, for `adb reverse`.
+    Local,
+}
+
+/// The ways in `options` ask for, and the URL each pairs phones at.
+///
+/// # Errors
+///
+/// When TCP would be reachable from outside the PC without Access (the
+/// one way the daemon would be open to the network), the public URL does
+/// not fit, or there is nothing to listen on.
+pub(crate) fn entrances(options: &Options) -> Result<Vec<Entrance>, String> {
+    let mut entrances = Vec::new();
+    match (options.listen, &options.access) {
+        (Some(listen), Some(access)) => {
+            let host = options
+                .public_url
+                .strip_prefix("https://")
+                .map(|rest| rest.trim_end_matches('/'))
+                .filter(|host| !host.is_empty() && !host.contains(['/', '?', '#', '@']))
+                .ok_or_else(|| {
+                    format!(
+                        "behind Cloudflare Access the public URL must be https://<host>, not {:?}",
+                        options.public_url
+                    )
+                })?;
+            entrances.push(Entrance::Tunnel {
+                listen,
+                host: host.to_ascii_lowercase(),
+                access: access.clone(),
+            });
+        }
+        (Some(listen), None) if listen.ip().is_loopback() => {
+            entrances.push(Entrance::Loopback { listen });
+        }
+        (Some(listen), None) => {
+            return Err(format!(
+                "listening on {listen} needs Cloudflare Access (--access-team and \
+                 --access-aud): only loopback may go without it"
+            ));
+        }
+        (None, _) => {}
+    }
+    if options.local_socket {
+        entrances.push(Entrance::Local);
+    }
+    if entrances.is_empty() {
+        return Err("nothing to listen on: give --listen, --local-socket, or both".into());
+    }
+    Ok(entrances)
+}
+
+/// Where each way in pairs phones: the URLs pairing QR codes open.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PairUrls {
+    /// Through TCP (the domain, or loopback).
+    pub(crate) remote: Option<String>,
+    /// Through the local socket.
+    pub(crate) local: Option<String>,
+}
+
+impl PairUrls {
+    /// The URLs of `entrances`.
+    pub(crate) fn of(entrances: &[Entrance], public_url: &str) -> Self {
+        let mut urls = Self::default();
+        for entrance in entrances {
+            match entrance {
+                Entrance::Tunnel { .. } | Entrance::Loopback { .. } => {
+                    urls.remote = Some(public_url.trim_end_matches('/').to_owned());
+                }
+                Entrance::Local => urls.local = Some(LOCAL_URL.to_owned()),
+            }
+        }
+        urls
+    }
 }
 
 /// Starts the daemon against the X desktop in `$DISPLAY` and the data
@@ -160,9 +282,11 @@ pub(crate) struct Options {
 ///
 /// # Errors
 ///
-/// When the X server cannot be reached, the data directory is unusable,
-/// another daemon runs, or the address cannot be bound.
+/// When the ways in are unsafe or unusable, the X server cannot be
+/// reached, the data directory is unusable, another daemon runs, or an
+/// address cannot be bound.
 pub(crate) fn start(options: Options) -> Result<(), Box<dyn std::error::Error>> {
+    let entrances = entrances(&options)?;
     let x11 = Arc::new(desktop::X11Desktop::connect()?);
     let desktop = Desktop {
         screen: x11.clone(),
@@ -171,43 +295,104 @@ pub(crate) fn start(options: Options) -> Result<(), Box<dyn std::error::Error>> 
     let dir = crate::commands::data_dir()?;
     // Control starts on (decided with the user); `control off` on the PC.
     let auth = Arc::new(Auth::open(dir.clone(), true)?);
-    let allowed = AllowedHosts::loopback_and(&options.allow_hosts);
+    let urls = PairUrls::of(&entrances, &options.public_url);
     // Several threads: one phone's encoding must not stall another's input.
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
         .block_on(async move {
             let admin = crate::admin::bind(&dir)?;
-            tokio::spawn(crate::admin::serve(
-                admin,
-                Arc::clone(&auth),
-                options.public_url,
-            ));
-            run(desktop, auth, options.listen, options.web_dir, allowed).await
+            tokio::spawn(crate::admin::serve(admin, Arc::clone(&auth), urls.clone()));
+            run(desktop, auth, &dir, &entrances, &urls, &options.web_dir).await
         })?;
     Ok(())
 }
 
-/// Serves on `listen` until Ctrl+C or SIGTERM.
+/// Serves every way in until Ctrl+C or SIGTERM.
 ///
 /// # Errors
 ///
-/// When the address cannot be bound or the server fails.
-pub(crate) async fn run(
+/// When an address cannot be bound or a server fails.
+async fn run(
     desktop: Desktop,
     auth: Arc<Auth>,
-    listen: SocketAddr,
-    web_dir: PathBuf,
-    allowed: AllowedHosts,
-) -> std::io::Result<()> {
-    let listener = tokio::net::TcpListener::bind(listen).await?;
-    eprintln!(
-        "remote-coding: serving {} on http://{listen}",
-        web_dir.display()
-    );
-    axum::serve(listener, router(desktop, auth, web_dir, allowed))
-        .with_graceful_shutdown(shutdown())
-        .await
+    dir: &DataDir,
+    entrances: &[Entrance],
+    urls: &PairUrls,
+    web_dir: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut servers = tokio::task::JoinSet::new();
+    for entrance in entrances {
+        let app = |gate, other_way| {
+            router(
+                desktop.clone(),
+                Arc::clone(&auth),
+                web_dir.to_owned(),
+                gate,
+                other_way,
+            )
+        };
+        let local_way = urls.local.clone().map(|url| WayIn {
+            kind: Way::Local,
+            url,
+        });
+        match entrance {
+            Entrance::Tunnel {
+                listen,
+                host,
+                access,
+            } => {
+                let verifier = Verifier::new(access, Box::new(HttpKeys::new(access.certs_url())?));
+                let app = app(Gate::access(AllowedHosts::only(host), verifier), local_way);
+                let listener = tokio::net::TcpListener::bind(listen).await?;
+                eprintln!("remote-coding: serving https://{host} (Cloudflare Access) on {listen}");
+                servers.spawn(async move {
+                    axum::serve(listener, app)
+                        .with_graceful_shutdown(shutdown())
+                        .await
+                });
+            }
+            Entrance::Loopback { listen } => {
+                let app = app(Gate::open(AllowedHosts::loopback_and(&[])), None);
+                let listener = tokio::net::TcpListener::bind(listen).await?;
+                eprintln!("remote-coding: serving http://{listen} (loopback, no Access)");
+                servers.spawn(async move {
+                    axum::serve(listener, app)
+                        .with_graceful_shutdown(shutdown())
+                        .await
+                });
+            }
+            Entrance::Local => {
+                let domain_way = entrances
+                    .iter()
+                    .any(|entrance| matches!(entrance, Entrance::Tunnel { .. }))
+                    .then(|| urls.remote.clone())
+                    .flatten()
+                    .map(|url| WayIn {
+                        kind: Way::Domain,
+                        url,
+                    });
+                let app = app(Gate::open(AllowedHosts::loopback_and(&[])), domain_way);
+                let listener = dir.bind_socket(LOCAL_SOCKET)?;
+                eprintln!(
+                    "remote-coding: serving {} (for adb reverse)",
+                    dir.file(LOCAL_SOCKET).display()
+                );
+                servers.spawn(async move {
+                    axum::serve(listener, app)
+                        .with_graceful_shutdown(shutdown())
+                        .await
+                });
+            }
+        }
+    }
+    eprintln!("remote-coding: PWA from {}", web_dir.display());
+    // One way in failing stops the daemon: half a daemon is a surprise.
+    while let Some(result) = servers.join_next().await {
+        result??;
+        servers.abort_all();
+    }
+    Ok(())
 }
 
 async fn shutdown() {
@@ -243,12 +428,21 @@ async fn upgrade(
 /// phone floods us with bad input; dropping extra error messages is fine.
 const NOTICES: usize = 16;
 
+/// The longest a still screen leaves the stream silent: Cloudflare closes
+/// a `WebSocket` idle for 100 s, and nginx after its read timeout. Shorter in
+/// tests, which wait for it.
+const KEEPALIVE: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(30)
+};
+
 /// How long the last notice of an ended session may take to go out.
 const FAREWELL: Duration = Duration::from_secs(2);
 
 /// One phone, from connect to disconnect.
 async fn connection(socket: WebSocket, state: AppState, session: SessionInfo) {
-    let AppState { desktop, auth } = state;
+    let AppState { desktop, auth, .. } = state;
     let device = session.device.as_str().to_owned();
     let mut live = auth.connect(&session);
     let mut control = auth.control();
@@ -380,6 +574,7 @@ async fn stream_frames(
 ) {
     let mut pacer = Pacer::default();
     let mut last: Option<(Frame, ScaledView, StreamConfig)> = None;
+    let mut quiet_since = Instant::now();
     loop {
         let started = Instant::now();
         let wanted = *config.borrow_and_update();
@@ -419,6 +614,7 @@ async fn stream_frames(
                             if sender.send(Message::Binary(jpeg.into())).await.is_err() {
                                 return;
                             }
+                            quiet_since = Instant::now();
                         }
                         Ok(Err(error)) => report(&mut sender, error.to_string()).await,
                         Err(error) => report(&mut sender, error.to_string()).await,
@@ -436,6 +632,12 @@ async fn stream_frames(
                 false
             }
         };
+        if quiet_since.elapsed() >= KEEPALIVE {
+            if sender.send(Message::Ping(Vec::new().into())).await.is_err() {
+                return;
+            }
+            quiet_since = Instant::now();
+        }
         let wait = pacer.next_wait(changed, started.elapsed());
         tokio::select! {
             () = tokio::time::sleep(wait) => {}

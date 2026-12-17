@@ -17,6 +17,8 @@ use std::{net::SocketAddr, path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+use crate::auth::access::AccessConfig;
+
 /// Command-line interface.
 #[derive(Debug, Parser)]
 #[command(version, about)]
@@ -42,30 +44,44 @@ enum Command {
     /// The screen daemon: serves the PWA and streams the screen to a
     /// signed-in phone, with direct control.
     Serve {
-        /// Address to listen on. In the container it is 0.0.0.0, and Docker
-        /// publishes the port on the host's loopback only.
+        /// TCP address to listen on. Anywhere but loopback it needs
+        /// Cloudflare Access (`--access-team`, `--access-aud`): in the
+        /// container it is the Docker network nginx reaches it on.
         #[arg(long, env = "REMOTE_CODING_LISTEN", default_value = "127.0.0.1:8084")]
         listen: SocketAddr,
+        /// Also serve on `local.sock` in the data directory, for the phone
+        /// through `adb reverse` (no Access: nothing on the network reaches
+        /// it).
+        #[arg(long, env = "REMOTE_CODING_LOCAL_SOCKET")]
+        local_socket: bool,
         /// The built PWA (`web/dist`).
         #[arg(long, env = "REMOTE_CODING_WEB_DIR", default_value = "web/dist")]
         web_dir: PathBuf,
-        /// Another host name requests may be addressed to, besides
-        /// localhost (the public name, from phase 4). Repeatable.
-        #[arg(long = "allow-host")]
-        allow_hosts: Vec<String>,
-        /// The address the phone opens the PWA at, for the pairing QR code.
+        /// The address the phone opens the PWA at through TCP: the domain
+        /// (`https://…`) behind Access. For pairing QR codes, and the only
+        /// host name the tunnel's requests may name.
         #[arg(
             long,
             env = "REMOTE_CODING_PUBLIC_URL",
             default_value = "http://localhost:8084"
         )]
         public_url: String,
+        /// The Cloudflare Access team domain, `<team>.cloudflareaccess.com`.
+        #[arg(long, env = "REMOTE_CODING_ACCESS_TEAM", requires = "access_aud")]
+        access_team: Option<String>,
+        /// The Access application's audience tag (AUD).
+        #[arg(long, env = "REMOTE_CODING_ACCESS_AUD", requires = "access_team")]
+        access_aud: Option<String>,
     },
     /// Shows a QR code that pairs one phone (valid for two minutes).
     Pair {
         /// The name to list the phone under.
         #[arg(long, default_value = "phone")]
         name: String,
+        /// Pair through `adb reverse` (<http://localhost:8084> on the phone)
+        /// instead of the domain.
+        #[arg(long)]
+        local: bool,
     },
     /// Lists the paired devices; `devices revoke <id>` unpairs one.
     Devices {
@@ -135,16 +151,26 @@ fn main() -> ExitCode {
         Command::Mcp { launcher } => mcp::run(launcher.into()),
         Command::Serve {
             listen,
+            local_socket,
             web_dir,
-            allow_hosts,
             public_url,
-        } => serve::start(serve::Options {
-            listen,
-            web_dir,
-            allow_hosts,
-            public_url,
-        }),
-        Command::Pair { name } => commands::pair(&name),
+            access_team,
+            access_aud,
+        } => access_team
+            .zip(access_aud)
+            .map(|(team, aud)| AccessConfig::new(&team, &aud))
+            .transpose()
+            .map_err(Into::into)
+            .and_then(|access| {
+                serve::start(serve::Options {
+                    listen: Some(listen),
+                    local_socket,
+                    web_dir,
+                    public_url,
+                    access,
+                })
+            }),
+        Command::Pair { name, local } => commands::pair(&name, local),
         Command::Devices { action: None } => commands::devices(),
         Command::Devices {
             action: Some(DevicesAction::Revoke { id }),
